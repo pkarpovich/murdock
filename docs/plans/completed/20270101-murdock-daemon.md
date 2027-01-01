@@ -414,14 +414,14 @@ Recordings: a Russian stream, a podcast over 3 hours, a Russian meeting, an Engl
 
 ### Task 10: Verify acceptance criteria
 
-- [ ] each statement of `docs/architecture.md` is true in the code or is corrected
-- [ ] `mise run check` and the Python gate are green
-- [ ] "To measure" in `docs/architecture.md` is replaced by the results
+- [x] each statement of `docs/architecture.md` is true in the code or is corrected
+- [x] `mise run check` and the Python gate are green
+- [x] "To measure" in `docs/architecture.md` is replaced by the results
 
 ### Task 11: [Final] Update documentation
 
-- [ ] `README.md` and `CLAUDE.md` describe what was built
-- [ ] this plan is moved to `docs/plans/completed/`
+- [x] `README.md` and `CLAUDE.md` describe what was built
+- [x] this plan is moved to `docs/plans/completed/`
 
 ## Post-Completion
 
