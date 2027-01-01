@@ -226,6 +226,13 @@ pub struct Segment {
     pub words: Option<Vec<Word>>,
 }
 
+/// The segments of a job. After the language is detected, more of them become known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    pub finished: u32,
+    pub known: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub row: EventRow,
@@ -583,6 +590,23 @@ impl Db {
             })
             .optional()?;
         Ok(found)
+    }
+
+    /// # Errors
+    /// When the database fails.
+    pub fn progress(&self, job: JobRow) -> Result<Progress, StoreError> {
+        let progress = self.connection.query_row(
+            "SELECT count(words), count(*) FROM segments JOIN tracks ON tracks.row = track
+             WHERE job = ?1",
+            [job.0],
+            |row| {
+                Ok(Progress {
+                    finished: row.get(0)?,
+                    known: row.get(1)?,
+                })
+            },
+        )?;
+        Ok(progress)
     }
 
     /// Stores the words of a segment. Their times are from the start of the track.

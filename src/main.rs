@@ -1,29 +1,112 @@
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
+use murdock::auth::{Authenticator, Keys};
 use murdock::config::{Config, Locations};
+use murdock::http::{Api, router};
 use murdock::models::Models;
+use murdock::pipeline::Pipeline;
+use murdock::scheduler::{Scheduler, Signal};
+use murdock::store::{Db, Store};
+use murdock::worker::{Limits, Workers};
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "usage: murdock --check-config";
+const USAGE: &str = "usage: murdock [--check-config]";
 
 fn main() -> anyhow::Result<ExitCode> {
     let mut arguments = Vec::new();
     for argument in std::env::args().skip(1) {
         arguments.push(argument);
     }
-    if arguments != ["--check-config"] {
-        eprintln!("{USAGE}");
-        return Ok(ExitCode::from(2));
+    let mut names = Vec::new();
+    for argument in &arguments {
+        names.push(argument.as_str());
     }
-    check_config()?;
+    match names.as_slice() {
+        [] => run()?,
+        ["--check-config"] => {
+            let (locations, ..) = load()?;
+            println!("{} is valid", locations.config.display());
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return Ok(ExitCode::from(2));
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }
 
-fn check_config() -> anyhow::Result<()> {
+fn load() -> anyhow::Result<(Locations, Config, Models)> {
     let locations = Locations::from_env()?;
     let config = Config::load(&locations.config)?;
     let workers = config.workers_dir(&locations);
-    Models::load(&workers, &config.defaults).context("loading the models")?;
-    println!("{} is valid", locations.config.display());
+    let models = Models::load(&workers, &config.defaults).context("loading the models")?;
+    Ok((locations, config, models))
+}
+
+fn run() -> anyhow::Result<()> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .init();
+    let (locations, config, models) = load()?;
+    let runtime = tokio::runtime::Runtime::new().context("starting the runtime")?;
+    let result = runtime.block_on(serve(&locations, config, models));
+    // A call to a storage that hangs must not hold up the exit.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
+}
+
+async fn serve(locations: &Locations, config: Config, models: Models) -> anyhow::Result<()> {
+    // The address is taken first: a second daemon must not touch the jobs of this one.
+    let listener = TcpListener::bind(config.listen)
+        .await
+        .with_context(|| format!("listening on {}", config.listen))?;
+    let store = Store::new(Db::open(&locations.data.join("murdock.db"))?);
+    let models = Arc::new(models);
+    let signal = Signal::default();
+    let keys = Keys::new(config.auth.jwks_url, locations.data.join("jwks.json"))?;
+    let api = Arc::new(Api {
+        store: store.clone(),
+        signal: signal.clone(),
+        models: Arc::clone(&models),
+        storage: config.storage.clone(),
+        auth: Authenticator::new(&config.auth.issuer, &config.auth.audience, keys),
+    });
+    let scheduler = Scheduler {
+        pipeline: Pipeline {
+            store,
+            workers: Workers::new(Limits::default()),
+            models,
+            storage: config.storage,
+            work: locations.data.join("work"),
+        },
+        signal,
+    };
+    tracing::info!(address = %config.listen, "murdock started");
+    let result = tokio::select! {
+        result = scheduler.run() => result.context("the scheduler ended"),
+        result = axum::serve(listener, router(Arc::clone(&api))) => result.context("serving HTTP"),
+        never = api.auth.keys.refresh() => match never {},
+        result = stop_request() => result,
+    };
+    scheduler.pipeline.workers.stop().await;
+    tracing::info!("murdock stopped");
+    result
+}
+
+async fn stop_request() -> anyhow::Result<()> {
+    let mut terminate = signal(SignalKind::terminate()).context("waiting for SIGTERM")?;
+    let mut interrupt = signal(SignalKind::interrupt()).context("waiting for SIGINT")?;
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+    }
     Ok(())
 }

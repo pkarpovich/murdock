@@ -1,6 +1,8 @@
 pub mod audio;
+pub mod auth;
 pub mod config;
 pub mod files;
+pub mod http;
 pub mod language;
 pub mod models;
 pub mod pipeline;

@@ -348,7 +348,7 @@ Results follow the table "Outcomes of a unit". The error of a job names the unit
 
 **Files:**
 - Create: `src/http.rs`, `src/auth/mod.rs`, `src/auth/keys.rs`, `tests/http.rs`
-- Modify: `src/main.rs`, `src/config.rs`
+- Modify: `src/main.rs`, `src/store/mod.rs`
 
 Routes and scopes are in `docs/architecture.md`. The scope check is a layer in front of the routes, so a new route without a scope does not compile or is refused, never open.
 
@@ -356,10 +356,10 @@ Answers: `202` for a new job, `200` for a repeated id, `409` for the id of a del
 
 Tests sign tokens with a key made in the test and serve its key set from a local server.
 
-- [ ] every route works with a right token, and a table test covers each rule in "Authorization rules"
-- [ ] the key set: saved keys are used when the server is away, an unknown `kid` causes one fetch in 60 s
-- [ ] no log line has a token, checked in a test
-- [ ] gate is green
+- [x] every route works with a right token, and a table test covers each rule in "Authorization rules"
+- [x] the key set: saved keys are used when the server is away, an unknown `kid` causes one fetch in 60 s
+- [x] no log line has a token, checked in a test
+- [x] gate is green
 
 ### Task 7: Queue input and events
 
