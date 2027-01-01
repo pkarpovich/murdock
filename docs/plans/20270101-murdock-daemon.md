@@ -138,7 +138,7 @@ Optional top-level `workers_dir`, default `~/Library/Application Support/murdock
 | Idle time before a worker stops | 10 min |
 | Retry in `waiting` | 1 min, doubled each time, at most 30 min |
 | Limit of `waiting` | 24 h, checked when an attempt fails, so a job always gets one more attempt after the Mac was off |
-| Storage without an answer | 30 s, counted again from each finished block of a copy or step of a write |
+| Storage without an answer | 30 s, counted again from each finished block of a copy or step of a write. At most 3 calls without an answer for each disk, the next ones fail at once |
 
 ### Request rules
 
@@ -210,7 +210,7 @@ Task 9 compares texts, so these are expected: the span rule changes one span at 
 
 ### Transcript file
 
-`[HH:MM:SS - HH:MM:SS] Speaker N: text`, UTF-8, one line for each utterance, times cut to whole seconds. With `none` there is no speaker part. The path is the source with the extension `.txt`. It is written as the hidden temporary file `.<hash of the name>.murdock` in the same directory, synced and renamed.
+`[HH:MM:SS - HH:MM:SS] Speaker N: text`, UTF-8, one line for each utterance, times cut to whole seconds. With `none` there is no speaker part. The path is the source with the extension `.txt`. It is written as the hidden temporary file `.<UUID of the attempt>.murdock` in the same directory, synced and renamed.
 
 ### Worker protocol
 

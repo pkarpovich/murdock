@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use uuid::Uuid;
 
 use crate::files::{FileError, Location, Pulse};
 use crate::speech::{Turn, Utterance, Word};
@@ -90,34 +91,42 @@ pub fn path(source: &Location) -> PathBuf {
 /// When the directory of the source is not available or does not accept the file.
 pub fn write(source: &Location, text: &str, pulse: &Pulse) -> Result<(), FileError> {
     source.check_root()?;
+    pulse.beat()?;
     let path = path(source);
     let unfinished = unfinished(&path);
+    let result = replace(source, (text, &path, &unfinished), pulse);
+    if result.is_err()
+        && let Err(error) = std::fs::remove_file(&unfinished)
+    {
+        tracing::debug!(%error, "removing an unfinished transcript");
+    }
+    result
+}
+
+fn replace(
+    source: &Location,
+    (text, path, unfinished): (&str, &Path, &Path),
+    pulse: &Pulse,
+) -> Result<(), FileError> {
     let written = (|| {
-        let mut file = File::create(&unfinished)?;
+        let mut file = File::create_new(unfinished)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()
     })();
-    let result = match written {
-        Ok(()) => {
-            pulse.beat()?;
-            std::fs::rename(&unfinished, &path)
-        }
-        Err(error) => Err(error),
-    };
-    let Err(error) = result else {
-        return Ok(());
-    };
-    if let Err(error) = std::fs::remove_file(&unfinished) {
-        tracing::debug!(%error, "removing an unfinished transcript");
+    if let Err(error) = written {
+        return Err(source.explain(&error));
     }
-    Err(source.explain(&error))
+    pulse.beat()?;
+    match std::fs::rename(unfinished, path) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(source.explain(&error)),
+    }
 }
 
-/// The name has a fixed length: one made from the name of the transcript can be too long.
+/// Each attempt has its own name, because one that was given up can still wake up. The name is not
+/// made from the name of the transcript, which can be too long for that.
 fn unfinished(path: &Path) -> PathBuf {
-    let mut hasher = DefaultHasher::new();
-    path.file_name().hash(&mut hasher);
-    path.with_file_name(format!(".{:016x}.murdock", hasher.finish()))
+    path.with_file_name(format!(".{}.murdock", Uuid::now_v7()))
 }
 
 fn begin(word: Word, speaker: Option<u32>) -> Utterance {
@@ -388,6 +397,19 @@ mod tests {
         super::write(&source, "late", &pulse).unwrap_err();
         let found = std::fs::read_to_string(dir.path().join("talk.txt")).unwrap();
         assert_eq!(found, "new");
+        assert_eq!(names(dir.path()), ["talk.txt"]);
+
+        let transcript = path(&source);
+        let unfinished = unfinished(&transcript);
+        replace(&source, ("late", &transcript, &unfinished), &pulse).unwrap_err();
+        let found = std::fs::read_to_string(&transcript).unwrap();
+        assert_eq!(found, "new");
+    }
+
+    #[test]
+    fn two_attempts_do_not_share_a_file() {
+        let path = Path::new("/media/talk.txt");
+        assert_ne!(unfinished(path), unfinished(path));
     }
 
     #[test]
@@ -431,9 +453,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = location(None, &dir.path().join("talk.m4a"));
         write(&source, "old").unwrap();
-        // The name of the unfinished file is taken by a directory, so the write cannot start.
-        std::fs::create_dir(unfinished(&path(&source))).unwrap();
+        let mode = |mode| std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(dir.path(), mode(0o555)).unwrap();
         write(&source, "new").unwrap_err();
+        std::fs::set_permissions(dir.path(), mode(0o755)).unwrap();
         let found = std::fs::read_to_string(dir.path().join("talk.txt")).unwrap();
         assert_eq!(found, "old");
     }

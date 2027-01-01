@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::process::Command;
 use tokio::time::timeout;
+use uuid::Uuid;
 
 use crate::files::{ANSWER_LIMIT, FileError, Location, Pulse, ask};
 use crate::request::Speakers;
@@ -23,10 +24,16 @@ pub async fn prepare(
     speakers: Speakers,
     dir: &Path,
 ) -> Result<Vec<PathBuf>, FileError> {
+    // An attempt that was stopped can leave a copy here, and it can be as large as the free space.
+    match tokio::fs::remove_dir_all(dir).await {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(local(dir, &error)),
+        Ok(()) | Err(_) => {}
+    }
     if let Err(error) = tokio::fs::create_dir_all(dir).await {
         return Err(local(dir, &error));
     }
-    let copy = dir.join("source");
+    // An attempt that was given up can still wake up, so each one has its own name.
+    let copy = dir.join(format!("source-{}", Uuid::now_v7()));
     let target = copy.clone();
     ask(source, ANSWER_LIMIT, move |source, pulse| {
         copy_source(source, &target, pulse)
@@ -62,15 +69,35 @@ fn copy_source(source: &Location, copy: &Path, pulse: &Pulse) -> Result<(), File
         let problem = format!("`{}` is not a file", source.path().display());
         return Err(FileError::Failed(problem));
     }
-    let mut input = match File::open(source.path()) {
+    let input = match File::open(source.path()) {
         Ok(input) => input,
         Err(error) => return Err(source.explain(&error)),
     };
-    // A new file, because an attempt that was given up can still hold the old one.
-    match std::fs::remove_file(copy) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(local(copy, &error)),
-        Ok(()) | Err(_) => {}
+    pulse.beat()?;
+    let copied = save(input, (source, copy), pulse)?;
+    check_size(copied, metadata.len())
+}
+
+/// Leaves no file after an error: while the job waits, half a copy would keep the disk full.
+fn save(
+    input: impl Read,
+    (source, copy): (&Location, &Path),
+    pulse: &Pulse,
+) -> Result<u64, FileError> {
+    let result = transfer(input, (source, copy), pulse);
+    if result.is_err()
+        && let Err(error) = std::fs::remove_file(copy)
+    {
+        tracing::debug!(%error, "removing an unfinished copy");
     }
+    result
+}
+
+fn transfer(
+    mut input: impl Read,
+    (source, copy): (&Location, &Path),
+    pulse: &Pulse,
+) -> Result<u64, FileError> {
     let mut output = match File::create_new(copy) {
         Ok(output) => output,
         Err(error) => return Err(local(copy, &error)),
@@ -90,7 +117,7 @@ fn copy_source(source: &Location, copy: &Path, pulse: &Pulse) -> Result<(), File
         }
         copied += count as u64;
     }
-    check_size(copied, metadata.len())
+    Ok(copied)
 }
 
 fn check_size(copied: u64, expected: u64) -> Result<(), FileError> {
@@ -189,7 +216,7 @@ mod tests {
 
     use super::*;
     use crate::audio::testing::{LOUD, write_wav};
-    use crate::files::testing::location;
+    use crate::files::testing::{location, pulse};
 
     fn peaks(tracks: &[PathBuf]) -> Vec<i16> {
         let mut peaks = Vec::new();
@@ -228,7 +255,7 @@ mod tests {
         for (speakers, expected) in cases {
             let tracks = prepare(&source, speakers, &work).await.unwrap();
             assert_eq!(peaks(&tracks), expected, "{speakers:?}");
-            assert!(!work.join("source").exists());
+            assert_eq!(std::fs::read_dir(&work).unwrap().count(), tracks.len());
         }
     }
 
@@ -316,11 +343,49 @@ mod tests {
         std::fs::set_permissions(&recording, read_only()).unwrap();
         let work = dir.path().join("work");
         std::fs::create_dir(&work).unwrap();
-        std::fs::write(work.join("source"), "half").unwrap();
-        std::fs::set_permissions(work.join("source"), read_only()).unwrap();
+        let left = work.join("source-left");
+        std::fs::write(&left, "half").unwrap();
+        std::fs::set_permissions(&left, read_only()).unwrap();
         let tracks = prepare(&location(None, &recording), Speakers::None, &work)
             .await
             .unwrap();
         assert!(peaks(&tracks)[0] > 1000);
+        assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_copy_that_was_given_up_makes_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let recording = dir.path().join("talk.wav");
+        std::fs::write(&recording, "audio").unwrap();
+        let copy = dir.path().join("copy");
+        let (given_up, beats) = pulse();
+        drop(beats);
+        // Something at this name shows that the call does not even touch it.
+        std::fs::write(&copy, "other").unwrap();
+        copy_source(&location(None, &recording), &copy, &given_up).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "other");
+    }
+
+    /// Gives one block and then the error of a disk that went away.
+    struct Broken(bool);
+
+    impl Read for Broken {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                return Err(std::io::Error::from_raw_os_error(5));
+            }
+            Ok(buffer.len())
+        }
+    }
+
+    #[test]
+    fn a_copy_that_fails_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy");
+        let source = location(None, &dir.path().join("talk.wav"));
+        let (pulse, _beats) = pulse();
+        save(Broken(false), (&source, &copy), &pulse).unwrap_err();
+        assert!(!copy.exists());
     }
 }

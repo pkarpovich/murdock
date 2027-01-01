@@ -69,9 +69,12 @@ impl Storages {
     }
 }
 
-/// `/Volumes/name` for an external disk. To ask the system for the mount point can hang too.
+/// `/Volumes/name` for an external disk. To ask the system for the mount point can hang too. In a
+/// home directory each folder is apart, because macOS asks about the access to each of them.
 fn disk_of(path: &Path) -> PathBuf {
-    path.components().take(3).collect()
+    let depth = if path.starts_with("/Users") { 4 } else { 3 };
+    let directory = path.parent().unwrap_or(path);
+    directory.components().take(depth).collect()
 }
 
 /// A source file, with the root of its storage when it has one.
@@ -165,9 +168,11 @@ pub async fn ask<T: Send + 'static>(
         Err(FileError::Unavailable(problem))
     };
     // A call that hangs cannot be stopped and keeps its thread. The permit stays with the thread.
-    let permit = match timeout(limit, Arc::clone(&source.calls).acquire_owned()).await {
-        Ok(permit) => permit.expect("the semaphore is never closed"),
-        Err(_) => return no_answer(),
+    // Without a free one the disk hangs already, and to wait for it would hold up the other jobs.
+    let Ok(permit) = Arc::clone(&source.calls).try_acquire_owned() else {
+        let path = source.path.display();
+        let problem = format!("earlier calls to the disk of `{path}` still have no answer");
+        return Err(FileError::Unavailable(problem));
     };
     let (sender, mut beats) = watch::channel(());
     let asked = source.clone();
@@ -241,6 +246,14 @@ mod tests {
         for other in [&media, &locate(None, "/Volumes/other/c.mp3").unwrap()] {
             assert!(!Arc::ptr_eq(&usb.calls, &other.calls));
         }
+        let documents = locate(None, "/Users/me/Documents/a.m4a").unwrap();
+        let movies = locate(None, "/Users/me/Movies/b.m4a").unwrap();
+        let deeper = locate(None, "/Users/me/Movies/x/c.m4a").unwrap();
+        assert!(!Arc::ptr_eq(&documents.calls, &movies.calls));
+        assert!(Arc::ptr_eq(&movies.calls, &deeper.calls));
+        let (one, two) = ("/Users/me/a.m4a", "/Users/me/b.m4a");
+        let (one, two) = (locate(None, one).unwrap(), locate(None, two).unwrap());
+        assert!(Arc::ptr_eq(&one.calls, &two.calls));
         let error = locate(Some("other"), "b.mp3").unwrap_err();
         assert!(error.to_string().contains("`other`"));
     }
@@ -289,7 +302,7 @@ mod tests {
         let limit = Duration::from_millis(100);
         let started = Arc::new(AtomicUsize::new(0));
         let mut hanging = Vec::new();
-        for _ in 0..CALLS + 2 {
+        for call in 0..CALLS + 2 {
             let (release, hang) = std::sync::mpsc::channel::<()>();
             let started = Arc::clone(&started);
             let asked = ask(&source, limit, move |_, _| {
@@ -307,13 +320,20 @@ mod tests {
             let (asked, ticked) = tokio::join!(asked, ticks);
             assert!(ticked - start < limit);
             assert!(unavailable(asked).contains("no answer"));
+            if call >= CALLS {
+                assert!(start.elapsed() < limit, "a call over the number waits");
+            }
             hanging.push(release);
         }
         assert_eq!(started.load(Ordering::SeqCst), CALLS);
         for release in hanging {
             let _ = release.send(());
         }
-        ask(&source, PATIENCE, |_, _| Ok(())).await.unwrap();
+        let start = Instant::now();
+        while ask(&source, PATIENCE, |_, _| Ok(())).await.is_err() {
+            assert!(start.elapsed() < PATIENCE, "the calls did not end");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 
     #[tokio::test]

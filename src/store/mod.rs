@@ -130,7 +130,7 @@ impl State {
                 Self::Running,
                 Self::Queued | Self::Waiting | Self::Done | Self::Failed | Self::Cancelled,
             )
-            | (Self::Waiting, Self::Queued | Self::Failed | Self::Cancelled) => true,
+            | (Self::Waiting, Self::Queued | Self::Cancelled) => true,
             (
                 Self::Queued
                 | Self::Running
@@ -459,7 +459,7 @@ impl Db {
     }
 
     /// # Errors
-    /// When the job is not running or waiting.
+    /// When the job is not running.
     pub fn fail(&mut self, job: JobRow, problem: &Problem<'_>) -> Result<(), StoreError> {
         let transaction = self.connection.transaction()?;
         fail(&transaction, job, problem)?;

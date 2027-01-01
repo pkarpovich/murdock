@@ -141,6 +141,10 @@ fn illegal_changes_are_errors_and_leave_no_event() {
     );
     assert!(f.db.start(done).is_err());
     assert!(f.db.start(JobRow(99)).is_err());
+
+    let waiting = f.running("c");
+    f.db.wait(waiting, &problem("away", NOW)).unwrap();
+    assert!(f.db.fail(waiting, &problem("late", NOW)).is_err());
 }
 
 #[test]

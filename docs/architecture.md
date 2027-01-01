@@ -95,6 +95,8 @@ A request comes over HTTP or from a NATS JetStream subject. Both use the same JS
 | | HTTP | Queue |
 |---|---|---|
 | Accepted | `202` and the job id | The message is acknowledged as soon as the job is in SQLite |
+| The id is known | `200` and the state of that job | The message is acknowledged |
+| The id is of a deleted job | `409` | A `failed` event, as below |
 | Not valid | `422` with the reason | A `failed` event with the reason, and the message is not delivered again |
 
 The consumer does not wait for the job to end. murdock thus knows all the jobs and can put an urgent one first.
@@ -105,7 +107,7 @@ The consumer does not wait for the job to end. murdock thus knows all the jobs a
 |---|---|---|
 | `POST /v1/jobs` | `murdock:write` | Accepts a request |
 | `GET /v1/jobs/{id}` | `murdock:read` | State, progress in segments, models in use, error, metadata |
-| `GET /v1/jobs/{id}/result` | `murdock:read` | The utterances: speaker, start, end, text and words with their times |
+| `GET /v1/jobs/{id}/result` | `murdock:read` | The utterances: speaker, start, end, text and words with their times. `409` if the job is not `done` |
 | `DELETE /v1/jobs/{id}` | `murdock:write` | Cancels the job if it has not ended and marks it as deleted |
 
 ### Authorization
@@ -134,10 +136,9 @@ stateDiagram-v2
     queued --> running
     running --> waiting: source or service not available
     waiting --> queued: retry time
-    waiting --> failed: waiting limit reached
     running --> queued: daemon restarted
     running --> done
-    running --> failed
+    running --> failed: fault of the job or waiting limit reached
     queued --> cancelled
     waiting --> cancelled
     running --> cancelled
@@ -246,7 +247,9 @@ Locations follow macOS practice: `~/.config/murdock/config.toml` for settings, `
 ```
 src/        the daemon
 workers/    one directory for each worker: program, environment, descriptors
-docs/       this document
+scripts/    installation, measurements and the comparison with another transcript
+tests/      tests of the whole daemon with a worker that has no model
+docs/       this document, the measurements and the plans
 ```
 
 ## Decisions
@@ -269,6 +272,6 @@ docs/       this document
 The numbers are in `docs/measurements.md`.
 
 - Diarization runs in turn with recognition. It takes 5 to 8 s for an hour of audio, and beside it the Russian models are much slower.
-- Short segments give the models less context, and a small move of a cut changes some words. So the length of a segment stays near the limit of the model, which is at most 22 s for the Russian models. An urgent job waits for about one second of recognition.
+- Short segments give the models less context, and a small move of a cut changes some words. So the length of a segment stays near the limit of the model, which is at most 22 s for the Russian models. An urgent job waits for one or two seconds of recognition.
 - All models together use about 15 GB. A model that has no work for 10 minutes is stopped.
 - A model is ready in 3 to 11 s. This is the delay of the first job after an idle period.
