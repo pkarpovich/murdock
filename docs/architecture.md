@@ -197,7 +197,7 @@ To add a model, write a worker and a descriptor. The daemon does not change.
 A worker is a process with its own environment, so the dependencies of two models cannot conflict. The daemon writes one JSON object per line to stdin and reads one per line from stdout. stderr is for logs.
 
 ```
-worker -> {"type": "ready", "protocol": 1, "model": "gigaam-v3"}
+worker -> {"type": "ready", "protocol": 1}
 daemon -> {"type": "recognize", "id": "42", "audio": "/…/seg-0042.wav", "language": "ru"}
 worker -> {"type": "words", "id": "42", "words": [{"text": "привет", "start": 0.31, "end": 0.72}]}
 daemon -> {"type": "diarize", "id": "43", "audio": "/…/track-1.wav"}

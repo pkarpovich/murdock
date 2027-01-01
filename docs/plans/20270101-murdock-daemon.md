@@ -273,16 +273,17 @@ Decisions:
 - gigaam: `v3_e2e_rnnt` for `gigaam-v3` and `multilingual_large_ctc` for `gigaam-multilingual-large`, on `mps`, segments of 15 to 22 s. Word times come from the private `_decode(..., word_timestamps=True)`, which is why the commit is pinned. `torch.mps.empty_cache()` after each request.
 - parakeet: `mlx-community/parakeet-tdt-0.6b-v3`, languages `ru` and `en`, `detector = true`, segments of 80 to 120 s. The model gives sentences made of pieces of words. An empty piece is skipped. A new word starts at a piece that begins with a space and at the first piece of each sentence.
 - senko: `Diarizer(device="auto", warmup=True, quiet=True)`, the turns are `merged_segments`. It needs 16 kHz mono 16-bit WAV.
+- On very long audio senko starts child processes. Its worker leads its own process group and ends the whole group, so the daemon must also stop a worker by its group (Task 3).
 - A separate thread reads stdin and ends the process at once at its end. Otherwise a worker that hangs on the GPU outlives a daemon that was killed.
 - An exception in a request gives an `error` line of kind `failed`, and the worker goes on. An exception at load ends the process with a code other than 0.
 
 `scripts/measure.py` takes recordings as arguments and talks to the workers over the protocol. It has an option for the segment length. It measures: recognition alone, diarization alone, both together, time to `ready`, memory of each worker and of all three, and the difference in text between two segment lengths. One run takes about a minute on a cut of the recording.
 
-- [ ] the three workers answer the protocol, with tests on fake model modules for word joining, errors and prints that must not reach the protocol
-- [ ] CI runs the Python gate without the model packages
-- [ ] `docs/measurements.md` has the numbers, the commands and the machine
+- [x] the three workers answer the protocol, with tests on fake model modules for word joining, errors and prints that must not reach the protocol
+- [x] CI runs the Python gate without the model packages
+- [x] `docs/measurements.md` has the numbers, the commands and the machine
 - [ ] the result is shown to the owner, who decides: diarization in turn or beside recognition. Without an answer, build it in turn
-- [ ] gate is green
+- [x] gate is green
 
 ### Task 3: Worker supervisor
 

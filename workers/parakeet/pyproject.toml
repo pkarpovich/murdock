@@ -1,0 +1,18 @@
+[project]
+name = "murdock-parakeet"
+version = "0.1.0"
+description = "Recognition with Parakeet on MLX"
+requires-python = "==3.12.*"
+dependencies = [
+    "parakeet-mlx==0.5.2",
+    "mlx==0.31.2",
+]
+
+[dependency-groups]
+dev = ["pytest>=9"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

@@ -1,0 +1,17 @@
+[project]
+name = "murdock-senko"
+version = "0.1.0"
+description = "Separation of speakers with senko"
+requires-python = "==3.12.*"
+dependencies = [
+    "senko @ git+https://github.com/narcotic-sh/senko.git@1fd77b097ddeb5ab1d1bd1535f29fde3d632255d",
+]
+
+[dependency-groups]
+dev = ["pytest>=9"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

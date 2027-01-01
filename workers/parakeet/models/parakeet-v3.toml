@@ -1,0 +1,7 @@
+name = "parakeet-v3"
+task = "recognize"
+languages = ["ru", "en"]
+segment_seconds = 120
+min_segment_seconds = 80
+detector = true
+command = [".venv/bin/python", "worker.py", "--model", "mlx-community/parakeet-tdt-0.6b-v3"]
