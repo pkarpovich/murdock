@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use crate::files::{FileError, Location};
+use crate::files::{ANSWER_LIMIT, FileError, Location, ask};
 use crate::request::Speakers;
 
 const DECODE_LIMIT: Duration = Duration::from_mins(30);
@@ -44,17 +44,26 @@ pub async fn prepare(
 }
 
 async fn copy_source(source: &Location, copy: &Path) -> Result<(), FileError> {
-    source.check_root()?;
-    let expected = match tokio::fs::metadata(source.path()).await {
-        Ok(metadata) if metadata.is_file() => metadata.len(),
-        Ok(_) => {
-            let problem = format!("`{}` is not a file", source.path().display());
-            return Err(FileError::Failed(problem));
-        }
-        Err(error) => return Err(source.explain(&error)),
-    };
+    let expected = ask(source, ANSWER_LIMIT, size).await?;
     match tokio::fs::copy(source.path(), copy).await {
         Ok(_) => check_size(copy, expected).await,
+        Err(error) => {
+            ask(source, ANSWER_LIMIT, move |source| {
+                Err(source.explain(&error))
+            })
+            .await
+        }
+    }
+}
+
+fn size(source: &Location) -> Result<u64, FileError> {
+    source.check_root()?;
+    match std::fs::metadata(source.path()) {
+        Ok(metadata) if metadata.is_file() => Ok(metadata.len()),
+        Ok(_) => {
+            let problem = format!("`{}` is not a file", source.path().display());
+            Err(FileError::Failed(problem))
+        }
         Err(error) => Err(source.explain(&error)),
     }
 }

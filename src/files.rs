@@ -1,8 +1,15 @@
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tokio::task::spawn_blocking;
+use tokio::time::timeout;
 
 use crate::request::Source;
+
+/// A storage that hangs, or a question of macOS that nobody answers, gives no error at all.
+pub const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
@@ -92,6 +99,32 @@ impl Location {
     }
 }
 
+/// Makes a call to the storage of the source on another thread, so that a storage that hangs holds
+/// up nothing else.
+///
+/// # Errors
+/// The error of the call, or `Unavailable` when it does not end in time.
+///
+/// # Panics
+/// When the call panics.
+pub async fn ask<T: Send + 'static>(
+    source: &Location,
+    limit: Duration,
+    call: impl FnOnce(&Location) -> Result<T, FileError> + Send + 'static,
+) -> Result<T, FileError> {
+    let asked = source.clone();
+    match timeout(limit, spawn_blocking(move || call(&asked))).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Ok(Err(_)) => Err(FileError::Unavailable("murdock stops".to_string())),
+        Err(_) => {
+            let path = source.path.display();
+            let problem = format!("`{path}` gave no answer in {} s", limit.as_secs());
+            Err(FileError::Unavailable(problem))
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use super::{Location, Path};
@@ -151,6 +184,37 @@ mod tests {
                 FileError::Failed(_) => "failed",
             };
             assert_eq!(kind, expected, "{root:?} {error}");
+        }
+    }
+
+    /// The test has one thread, as the select of the daemon has one task.
+    #[tokio::test]
+    async fn a_storage_that_hangs_holds_up_nothing_else() {
+        let source = location(None, Path::new("/x"));
+        let (release, hang) = std::sync::mpsc::channel::<()>();
+        let (limit, short) = (Duration::from_millis(200), Duration::from_millis(1));
+        let asked = ask(&source, limit, move |_| {
+            hang.recv().expect("the test releases the call");
+            Ok(())
+        });
+        let other = async {
+            for _ in 0..20 {
+                tokio::time::sleep(short).await;
+            }
+            std::time::Instant::now()
+        };
+        let started = std::time::Instant::now();
+        let (asked, other) = tokio::join!(asked, other);
+        assert!(other - started < limit);
+        let error = asked.unwrap_err();
+        assert!(is_unavailable(&error), "{error}");
+        release.send(()).unwrap();
+    }
+
+    fn is_unavailable(error: &FileError) -> bool {
+        match error {
+            FileError::Unavailable(_) => true,
+            FileError::Failed(_) => false,
         }
     }
 }
