@@ -23,7 +23,7 @@ run = [
 ]
 
 [tasks.check-style]
-run = ["ruff format --check workers scripts", "ruff check workers scripts"]
+run = ["ruff format --check workers scripts", "ruff check --no-cache workers scripts"]
 
 [tasks.check-worker]
 usage = 'arg "<name>"'
