@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const UV: &str = r#"#!/bin/sh
-echo "$@" >> "$(dirname "$0")/calls"
+echo "$@ $UV_PROJECT_ENVIRONMENT" >> "$(dirname "$0")/calls"
 test "$1" != "$(cat "$(dirname "$0")/broken" 2>/dev/null)"
 "#;
 
@@ -34,6 +34,7 @@ fn install(dir: &Path, path: &str) -> Output {
     ))
     .args([dir.join("app"), dir.join("my workers")])
     .env("PATH", path)
+    .env("UV_PROJECT_ENVIRONMENT", "/another/environment")
     .output()
     .unwrap()
 }
@@ -61,7 +62,9 @@ fn an_update_replaces_the_program_and_keeps_the_environment() {
     let calls = fs::read_to_string(dir.join("bin/calls")).unwrap();
     let mut commands = Vec::new();
     for line in calls.lines() {
-        commands.push(line.split(' ').next().unwrap());
+        let command = line.split(' ').next().unwrap();
+        assert!(command != "sync" || line.ends_with(" .venv"), "{line}");
+        commands.push(command);
     }
     assert_eq!(commands, ["sync", "sync", "run"]);
 }

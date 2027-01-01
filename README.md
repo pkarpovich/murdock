@@ -71,7 +71,7 @@ murdock install
 
 `murdock install` installs the workers in `~/Library/Application Support/murdock/workers`, downloads the weights of the models and starts the LaunchAgent `dev.pkarpovich.murdock`. The first time it downloads several gigabytes. If the configuration has `workers_dir`, the workers there are yours and the command does not change them.
 
-After `brew upgrade`, run `murdock install` again. Until then the old version continues to work. An interrupted job continues after the start.
+After `brew upgrade`, run `murdock install` again. Do it soon: the daemon that runs is still the old version, but after a restart the new version would start with the old workers. An interrupted job continues after the start.
 
 macOS asks for access to a network volume when murdock reads it for the first time. Until somebody allows it, the jobs from that volume are in the state `waiting`. If the NATS server or the authorization server is on the local network, macOS asks for access to that too. Without it the log repeats `client error: nats: IO error`.
 
