@@ -62,15 +62,7 @@ impl Levels {
         while start < end {
             let mut cut = end;
             if end - start > longest {
-                cut = start + longest;
-                let mut position = start + shortest;
-                while position < cut {
-                    if self.is_silent(position) {
-                        cut = position;
-                        break;
-                    }
-                    position += STEP;
-                }
+                cut = self.quiet_point(start + shortest..start + longest);
                 if end - cut < LEAST_TAIL {
                     cut = end;
                 }
@@ -79,6 +71,32 @@ impl Levels {
             start = cut;
         }
         segments
+    }
+
+    /// The start of the first silence in the range. Without one it is the last point of a silence
+    /// that began before the range, and then the end of the range.
+    fn quiet_point(&self, range: Range<u64>) -> u64 {
+        let mut last = None;
+        let mut after_sound = match range.start.checked_sub(STEP) {
+            Some(before) => !self.is_silent(before),
+            None => false,
+        };
+        let mut position = range.start;
+        while position < range.end {
+            let silent = self.is_silent(position);
+            if silent && after_sound {
+                return position;
+            }
+            if silent {
+                last = Some(position);
+            }
+            after_sound = !silent;
+            position += STEP;
+        }
+        if self.is_silent(range.end) {
+            return range.end;
+        }
+        last.unwrap_or(range.end)
     }
 
     fn push(&mut self, sample: i16) {
@@ -152,7 +170,7 @@ mod tests {
     #[test]
     fn a_track_is_cut_at_its_silences() {
         type Case<'a> = (&'a str, &'a [(i16, f64)], &'a [u64]);
-        let cases: [Case<'_>; 8] = [
+        let cases: [Case<'_>; 10] = [
             ("empty", &[], &[]),
             ("short", &[(LOUD, 5.0)], &[5000]),
             ("exactly the longest", &[(LOUD, 22.0)], &[22_000]),
@@ -165,7 +183,17 @@ mod tests {
             (
                 "a silence at the shortest",
                 &[(LOUD, 14.0), (0, 2.0), (LOUD, 9.0)],
-                &[15_000, 25_000],
+                &[15_960, 25_000],
+            ),
+            (
+                "a silence from the shortest to the longest",
+                &[(LOUD, 14.0), (0, 10.0), (LOUD, 9.0)],
+                &[22_000, 33_000],
+            ),
+            (
+                "a silence at the shortest and one after it",
+                &[(LOUD, 14.0), (0, 2.0), (LOUD, 2.0), (0, 1.0), (LOUD, 9.0)],
+                &[18_000, 28_000],
             ),
             ("a short tail", &[(LOUD, 22.9)], &[22_900]),
             ("a tail of a second", &[(LOUD, 23.0)], &[22_000, 23_000]),
