@@ -64,8 +64,9 @@ impl Queue {
 
     /// Without an answer from here, the message comes again.
     async fn take(&self, message: Message) -> anyhow::Result<()> {
-        let sequence = match message.info() {
-            Ok(info) => info.stream_sequence,
+        // The numbers start again with a new stream, and the time does not.
+        let number = match message.info() {
+            Ok(info) => format!("{}:{}", info.published, info.stream_sequence),
             Err(error) => bail!("reading the number of a message: {error}"),
         };
         let rejected = match self.read(&message.payload) {
@@ -79,11 +80,11 @@ impl Queue {
                 metadata,
                 reason,
             }) => {
-                tracing::warn!(sequence, id, reason, "a message made no job");
+                tracing::warn!(number, id, reason, "a message made no job");
                 self.store
                     .call(move |db| {
                         db.add_rejection(&Rejection {
-                            sequence,
+                            message: &number,
                             id: id.as_deref(),
                             reason: &reason,
                             metadata: &metadata,

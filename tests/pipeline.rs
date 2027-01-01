@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hound::{SampleFormat, WavSpec, WavWriter};
+use murdock::files::Storages;
 use murdock::models::{Language, ModelName, Models};
-use murdock::pipeline::Pipeline;
+use murdock::pipeline::{Pipeline, Progress, Unit};
 use murdock::request::{Order, Origin, Request, Rules, validate};
 use murdock::scheduler::{Scheduler, Signal};
-use murdock::store::{Db, Inserted, Job, Purpose, State, Store, Timestamp};
+use murdock::store::{Db, Inserted, Job, Problem, Purpose, State, Store, Timestamp};
 use murdock::worker::{Limits, Workers};
 use serde_json::json;
 use tempfile::TempDir;
@@ -82,7 +83,7 @@ impl Home {
                 store: self.store.clone(),
                 workers: Workers::new(Limits::default()),
                 models: Arc::new(self.models()),
-                storage: self.storage(),
+                storages: Storages::new(self.storage()),
                 work: self.path("work"),
             },
             signal: Signal::default(),
@@ -545,7 +546,21 @@ async fn a_storage_that_is_away_makes_the_job_wait_until_the_limit() {
     let error = home.job(&order).await.error.unwrap();
     assert!(error.contains("is not available: it is empty"), "{error}");
     let later = Timestamp::now().after(Duration::from_hours(25));
-    home.store.call(move |db| db.wake(later)).await.unwrap();
+    let row = home.job(&order).await.row;
+    home.store
+        .call(move |db| {
+            db.wake(later)?;
+            db.start(row)?;
+            db.wait(
+                row,
+                &Problem {
+                    error: "away",
+                    now: later,
+                },
+            )
+        })
+        .await
+        .unwrap();
     let job = home.job(&order).await;
     assert_eq!(job.state, State::Failed);
     assert!(job.error.unwrap().starts_with("waited too long: "));
@@ -623,4 +638,35 @@ async fn a_job_deleted_in_work_leaves_nothing() {
     finish(&home, &[&order]).await;
     assert_eq!(home.job(&order).await.state, State::Cancelled);
     assert!(!home.path("media/talk.txt").exists());
+}
+
+#[tokio::test]
+async fn a_unit_that_ends_after_the_deletion_does_not_stop_the_daemon() {
+    let home = Home::new();
+    home.record("talk", &[&[(RUSSIAN, 2)]]);
+    let pipeline = home.daemon().pipeline;
+    // The first unit fails on the cancelled job, and the second one finishes it.
+    for (name, unit) in [("missing", Unit::Prepare), ("talk", Unit::Write)] {
+        let order = home.submit(request(name)).await;
+        let job = home.job(&order).await;
+        let (row, id) = (job.row, order.id.clone());
+        home.store
+            .call(move |db| {
+                db.start(row)?;
+                db.delete(&id, Timestamp::now())
+            })
+            .await
+            .unwrap();
+        let progress = pipeline.advance(&job, unit).await.unwrap();
+        assert_eq!(progress, Progress::Continues, "{name}");
+        assert_eq!(home.job(&order).await.state, State::Cancelled);
+    }
+}
+
+#[tokio::test]
+async fn old_audio_without_a_job_is_removed() {
+    let home = Home::new();
+    std::fs::create_dir_all(home.path("work/12")).unwrap();
+    home.daemon().pipeline.clean().await.unwrap();
+    assert!(!home.path("work/12").exists());
 }

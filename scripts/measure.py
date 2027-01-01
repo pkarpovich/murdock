@@ -1,7 +1,9 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Measure the installed workers on one recording.
+"""Measure the workers of this checkout on one recording.
+
+Each worker needs its environment first: uv sync --frozen --directory workers/NAME
 
 uv run scripts/measure.py RECORDING [--minutes 20] [--model gigaam-v3] [--seconds 22 11]
 """

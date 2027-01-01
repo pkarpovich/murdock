@@ -366,8 +366,10 @@ impl Db {
         Ok(jobs)
     }
 
+    /// A job that is not in the database has ended too: the audio can be older than the database.
+    ///
     /// # Errors
-    /// When the job does not exist or the database fails.
+    /// When the database fails.
     pub fn has_ended(&self, job: JobRow) -> Result<bool, StoreError> {
         let ended = self
             .connection
@@ -377,7 +379,7 @@ impl Db {
                 |row| row.get(0),
             )
             .optional()?;
-        ended.ok_or(StoreError::NoJob(job))
+        Ok(ended.unwrap_or(true))
     }
 
     /// Moves a job from `queued` to `running`. A running job stays as it is.
@@ -395,19 +397,29 @@ impl Db {
         Ok(())
     }
 
-    /// Puts a job in `waiting`, each time for twice as long, until a step succeeds.
+    /// Puts a job in `waiting`, each time for twice as long, until a step succeeds. Over the limit
+    /// the job fails. The limit is here and not in `wake`, so that a job gets one more attempt after
+    /// the Mac was off for longer than the limit.
     ///
     /// # Errors
     /// When the job is not running.
     pub fn wait(&mut self, job: JobRow, problem: &Problem<'_>) -> Result<(), StoreError> {
         let Problem { error, now } = *problem;
         let transaction = self.connection.transaction()?;
-        change(&transaction, job, State::Waiting)?;
-        let last: Option<i64> = transaction.query_row(
-            "SELECT retry_delay FROM jobs WHERE row = ?1",
+        let (last, since): (Option<i64>, Option<i64>) = transaction.query_row(
+            "SELECT retry_delay, waiting_since FROM jobs WHERE row = ?1",
             [job.0],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        if let Some(since) = since
+            && now.0.saturating_sub(since) >= millis(WAITING_LIMIT)
+        {
+            let error = format!("waited too long: {error}");
+            fail(&transaction, job, &Problem { error: &error, now })?;
+            transaction.commit()?;
+            return Ok(());
+        }
+        change(&transaction, job, State::Waiting)?;
         let delay = match last {
             Some(last) => last.saturating_mul(2).min(millis(LONGEST_RETRY)),
             None => millis(FIRST_RETRY),
@@ -422,7 +434,7 @@ impl Db {
         Ok(())
     }
 
-    /// Returns waiting jobs to the queue when their time has come, and fails those over the limit.
+    /// Returns waiting jobs to the queue when their time has come.
     ///
     /// # Errors
     /// When the database fails.
@@ -431,28 +443,16 @@ impl Db {
         let mut due = Vec::new();
         {
             let mut statement = transaction.prepare_cached(
-                "SELECT row, waiting_since, error FROM jobs
+                "SELECT row FROM jobs
                  WHERE state = 'waiting' AND retry_at <= ?1",
             )?;
-            let rows = statement.query_map([now.0], |row| {
-                Ok((JobRow(row.get(0)?), row.get(1)?, row.get(2)?))
-            })?;
+            let rows = statement.query_map([now.0], |row| Ok(JobRow(row.get(0)?)))?;
             for row in rows {
                 due.push(row?);
             }
         }
-        for (job, since, error) in due {
-            let since: i64 = since;
-            let error: Option<String> = error;
-            if now.0.saturating_sub(since) < millis(WAITING_LIMIT) {
-                change(&transaction, job, State::Queued)?;
-                continue;
-            }
-            let error = format!(
-                "waited too long: {}",
-                error.as_deref().unwrap_or("no reason was stored")
-            );
-            fail(&transaction, job, &Problem { error: &error, now })?;
+        for job in due {
+            change(&transaction, job, State::Queued)?;
         }
         transaction.commit()?;
         Ok(())
@@ -666,11 +666,13 @@ impl Db {
         (spans, segments): (&[Span], &[NewSegment]),
     ) -> Result<(), StoreError> {
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "UPDATE tracks SET spans = ?2 WHERE row = ?1",
+        let job: i64 = transaction.query_row(
+            "UPDATE tracks SET spans = ?2 WHERE row = ?1 RETURNING job",
             params![track.0, to_json(spans)?],
+            |row| row.get(0),
         )?;
         add_segments(&transaction, track, segments)?;
+        reset_waiting(&transaction, JobRow(job))?;
         transaction.commit()?;
         Ok(())
     }
@@ -723,7 +725,7 @@ impl Db {
     /// When the database fails.
     pub fn add_rejection(&mut self, rejection: &Rejection<'_>) -> Result<(), StoreError> {
         let Rejection {
-            sequence,
+            message,
             id,
             reason,
             metadata,
@@ -738,7 +740,7 @@ impl Db {
         self.connection.execute(
             "INSERT INTO events (message_id, body) VALUES (?1, ?2)
              ON CONFLICT (message_id) DO NOTHING",
-            params![format!("message:{sequence}:failed"), body.to_string()],
+            params![format!("message:{message}:failed"), body.to_string()],
         )?;
         Ok(())
     }
@@ -797,7 +799,8 @@ impl<'a> Problem<'a> {
 /// A message from the queue that made no job.
 #[derive(Debug, Clone, Copy)]
 pub struct Rejection<'a> {
-    pub sequence: u64,
+    /// Tells the message from all others, also after the stream is made again.
+    pub message: &'a str,
     pub id: Option<&'a str>,
     pub reason: &'a str,
     pub metadata: &'a Value,

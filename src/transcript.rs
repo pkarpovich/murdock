@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::files::{FileError, Location};
+use crate::files::{FileError, Location, Pulse};
 use crate::speech::{Turn, Utterance, Word};
 
 const LONGEST_PAUSE: f64 = 1.5;
@@ -87,17 +88,22 @@ pub fn path(source: &Location) -> PathBuf {
 ///
 /// # Errors
 /// When the directory of the source is not available or does not accept the file.
-pub fn write(source: &Location, text: &str) -> Result<(), FileError> {
+pub fn write(source: &Location, text: &str, pulse: &Pulse) -> Result<(), FileError> {
     source.check_root()?;
     let path = path(source);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let unfinished = path.with_file_name(format!(".{name}.murdock"));
-    let result = (|| {
+    let unfinished = unfinished(&path);
+    let written = (|| {
         let mut file = File::create(&unfinished)?;
         file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&unfinished, &path)
+        file.sync_all()
     })();
+    let result = match written {
+        Ok(()) => {
+            pulse.beat()?;
+            std::fs::rename(&unfinished, &path)
+        }
+        Err(error) => Err(error),
+    };
     let Err(error) = result else {
         return Ok(());
     };
@@ -105,6 +111,13 @@ pub fn write(source: &Location, text: &str) -> Result<(), FileError> {
         tracing::debug!(%error, "removing an unfinished transcript");
     }
     Err(source.explain(&error))
+}
+
+/// The name has a fixed length: one made from the name of the transcript can be too long.
+fn unfinished(path: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    path.file_name().hash(&mut hasher);
+    path.with_file_name(format!(".{:016x}.murdock", hasher.finish()))
 }
 
 fn begin(word: Word, speaker: Option<u32>) -> Utterance {
@@ -198,10 +211,8 @@ fn move_changes(words: &[Word], voices: &mut [String]) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
-    use crate::files::testing::location;
+    use crate::files::testing::{location, pulse};
 
     fn words(words: &[(&str, f64, f64)]) -> Vec<Word> {
         let mut list = Vec::new();
@@ -362,6 +373,37 @@ mod tests {
         assert_eq!(render(&utterances), "[00:00:05 - 00:00:06] Привет,\n");
     }
 
+    fn write(source: &Location, text: &str) -> Result<(), FileError> {
+        let (pulse, _beats) = pulse();
+        super::write(source, text, &pulse)
+    }
+
+    #[test]
+    fn a_write_that_was_given_up_does_not_replace_the_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = location(None, &dir.path().join("talk.m4a"));
+        write(&source, "new").unwrap();
+        let (pulse, beats) = pulse();
+        drop(beats);
+        super::write(&source, "late", &pulse).unwrap_err();
+        let found = std::fs::read_to_string(dir.path().join("talk.txt")).unwrap();
+        assert_eq!(found, "new");
+    }
+
+    #[test]
+    fn a_long_name_gets_its_transcript_or_fails_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |letters, kind: &str| {
+            let name = format!("{}.{kind}", "n".repeat(letters));
+            location(None, &dir.path().join(name))
+        };
+        write(&named(251, "m4a"), "text").unwrap();
+        match write(&named(252, "ts"), "text").unwrap_err() {
+            FileError::Failed(_) => {}
+            FileError::Unavailable(problem) => panic!("{problem}"),
+        }
+    }
+
     fn names(dir: &Path) -> Vec<String> {
         let mut names = Vec::new();
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -390,7 +432,7 @@ mod tests {
         let source = location(None, &dir.path().join("talk.m4a"));
         write(&source, "old").unwrap();
         // The name of the unfinished file is taken by a directory, so the write cannot start.
-        std::fs::create_dir(dir.path().join(".talk.txt.murdock")).unwrap();
+        std::fs::create_dir(unfinished(&path(&source))).unwrap();
         write(&source, "new").unwrap_err();
         let found = std::fs::read_to_string(dir.path().join("talk.txt")).unwrap();
         assert_eq!(found, "old");

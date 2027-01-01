@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -5,10 +7,11 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use crate::files::{ANSWER_LIMIT, FileError, Location, ask};
+use crate::files::{ANSWER_LIMIT, FileError, Location, Pulse, ask};
 use crate::request::Speakers;
 
 const DECODE_LIMIT: Duration = Duration::from_mins(30);
+const COPY_BLOCK: usize = 1024 * 1024;
 
 /// Decodes a source into 16 kHz mono WAV files, one for each track. ffmpeg reads only a local
 /// copy: from a storage that goes away it makes a short file and reports no error.
@@ -24,7 +27,11 @@ pub async fn prepare(
         return Err(local(dir, &error));
     }
     let copy = dir.join("source");
-    copy_source(source, &copy).await?;
+    let target = copy.clone();
+    ask(source, ANSWER_LIMIT, move |source, pulse| {
+        copy_source(source, &target, pulse)
+    })
+    .await?;
     let channels = count_channels(&copy).await?;
     let filters = match speakers {
         Speakers::None | Speakers::Voice => vec!["anull"],
@@ -43,40 +50,54 @@ pub async fn prepare(
     Ok(tracks)
 }
 
-async fn copy_source(source: &Location, copy: &Path) -> Result<(), FileError> {
-    let expected = ask(source, ANSWER_LIMIT, size).await?;
-    match tokio::fs::copy(source.path(), copy).await {
-        Ok(_) => check_size(copy, expected).await,
-        Err(error) => {
-            ask(source, ANSWER_LIMIT, move |source| {
-                Err(source.explain(&error))
-            })
-            .await
-        }
-    }
-}
-
-fn size(source: &Location) -> Result<u64, FileError> {
+/// The copy does not take over the mode of the source: a copy that cannot be written would stop the
+/// next attempt.
+fn copy_source(source: &Location, copy: &Path, pulse: &Pulse) -> Result<(), FileError> {
     source.check_root()?;
-    match std::fs::metadata(source.path()) {
-        Ok(metadata) if metadata.is_file() => Ok(metadata.len()),
-        Ok(_) => {
-            let problem = format!("`{}` is not a file", source.path().display());
-            Err(FileError::Failed(problem))
-        }
-        Err(error) => Err(source.explain(&error)),
+    let metadata = match std::fs::metadata(source.path()) {
+        Ok(metadata) => metadata,
+        Err(error) => return Err(source.explain(&error)),
+    };
+    if !metadata.is_file() {
+        let problem = format!("`{}` is not a file", source.path().display());
+        return Err(FileError::Failed(problem));
     }
-}
-
-async fn check_size(copy: &Path, expected: u64) -> Result<(), FileError> {
-    let size = match tokio::fs::metadata(copy).await {
-        Ok(metadata) => metadata.len(),
+    let mut input = match File::open(source.path()) {
+        Ok(input) => input,
+        Err(error) => return Err(source.explain(&error)),
+    };
+    // A new file, because an attempt that was given up can still hold the old one.
+    match std::fs::remove_file(copy) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(local(copy, &error)),
+        Ok(()) | Err(_) => {}
+    }
+    let mut output = match File::create_new(copy) {
+        Ok(output) => output,
         Err(error) => return Err(local(copy, &error)),
     };
-    if size == expected {
+    let mut buffer = vec![0; COPY_BLOCK];
+    let mut copied = 0;
+    loop {
+        let count = match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(source.explain(&error)),
+        };
+        pulse.beat()?;
+        if let Err(error) = output.write_all(&buffer[..count]) {
+            return Err(local(copy, &error));
+        }
+        copied += count as u64;
+    }
+    check_size(copied, metadata.len())
+}
+
+fn check_size(copied: u64, expected: u64) -> Result<(), FileError> {
+    if copied == expected {
         return Ok(());
     }
-    let problem = format!("the copy of the source has {size} bytes, not {expected}");
+    let problem = format!("the copy of the source has {copied} bytes, not {expected}");
     Err(FileError::Unavailable(problem))
 }
 
@@ -114,11 +135,22 @@ async fn decode(copy: &Path, filters: &[&str], dir: &Path) -> Result<Vec<PathBuf
     }
     run(command).await?;
     for track in &tracks {
-        if let Err(error) = tokio::fs::rename(track.with_extension("part"), track).await {
+        if let Err(error) = keep(track).await {
             return Err(local(track, &error));
         }
     }
     Ok(tracks)
+}
+
+/// The database must not know a track that a loss of power can still take away.
+async fn keep(track: &Path) -> std::io::Result<()> {
+    let part = track.with_extension("part");
+    tokio::fs::File::open(&part).await?.sync_all().await?;
+    tokio::fs::rename(&part, track).await?;
+    let Some(dir) = track.parent() else {
+        return Ok(());
+    };
+    tokio::fs::File::open(dir).await?.sync_all().await
 }
 
 async fn run(mut command: Command) -> Result<String, FileError> {
@@ -266,15 +298,29 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_source_that_was_cut_off_is_not_used() {
-        let dir = tempfile::tempdir().unwrap();
-        let copy = dir.path().join("copy");
-        std::fs::write(&copy, "half").unwrap();
-        check_size(&copy, 4).await.unwrap();
-        match check_size(&copy, 8).await.unwrap_err() {
+    #[test]
+    fn a_source_that_was_cut_off_is_not_used() {
+        check_size(4, 4).unwrap();
+        match check_size(4, 8).unwrap_err() {
             FileError::Unavailable(problem) => assert!(problem.contains("4 bytes, not 8")),
             FileError::Failed(problem) => panic!("{problem}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_source_is_prepared_over_the_copy_of_a_stopped_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let read_only = || std::os::unix::fs::PermissionsExt::from_mode(0o444);
+        let recording = dir.path().join("talk.wav");
+        write_wav(&recording, &vec![LOUD; 16_000], 1);
+        std::fs::set_permissions(&recording, read_only()).unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("source"), "half").unwrap();
+        std::fs::set_permissions(work.join("source"), read_only()).unwrap();
+        let tracks = prepare(&location(None, &recording), Speakers::None, &work)
+            .await
+            .unwrap();
+        assert!(peaks(&tracks)[0] > 1000);
     }
 }

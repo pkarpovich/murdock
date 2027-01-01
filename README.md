@@ -6,7 +6,8 @@ murdock is a macOS daemon that turns recordings into text. It takes a request ov
 
 - A Mac with Apple silicon.
 - [mise](https://mise.jdx.dev), which installs Rust, uv and the other tools of the project.
-- ffmpeg from Homebrew: `brew install ffmpeg`.
+- ffmpeg and fish from Homebrew: `brew install ffmpeg fish`. The installation script is in fish.
+- The `nats` command for the examples below: `brew install nats-io/nats-tools/nats`.
 - Exactly one "Developer ID Application" identity in the keychain. macOS connects the access to network volumes with the signature of the application. An unsigned program loses this access with each build.
 - A NATS server with JetStream.
 - An OAuth 2.0 authorization server with the `client_credentials` grant.
@@ -46,7 +47,7 @@ en = "parakeet-v3"
 murdock does not make streams. One stream or two must hold both subjects:
 
 ```sh
-nats stream add MURDOCK --subjects 'murdock.jobs,murdock.events' --defaults
+nats stream add murdock --subjects 'murdock.jobs,murdock.events' --defaults
 ```
 
 murdock makes the durable consumer on that stream itself. Without NATS, HTTP and the jobs continue, and the events wait.

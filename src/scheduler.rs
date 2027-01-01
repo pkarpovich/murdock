@@ -42,7 +42,8 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    /// Works until the workers are stopped.
+    /// Works until the database fails or the caller drops it. A stop of the workers ends only the
+    /// lane of the models.
     ///
     /// # Errors
     /// When the database fails.

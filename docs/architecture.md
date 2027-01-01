@@ -143,12 +143,12 @@ stateDiagram-v2
     running --> cancelled
 ```
 
-`waiting` keeps a fault of the environment apart from a fault of the job. A storage root that is not mounted, a permission error on it or a model service that does not answer puts the job in `waiting`. This state has a time limit and an increasing interval between checks. It does not use the attempts of the job. A storage that gives no answer in 30 s is not available. A file that does not exist in an available root fails at once.
+`waiting` keeps a fault of the environment apart from a fault of the job. A storage root that is not mounted, a permission error on it or a model service that does not answer puts the job in `waiting`. This state has a time limit and an increasing interval between checks. The limit is checked after an attempt, so a job that waited while the Mac was off gets one more. It does not use the attempts of the job. A storage that gives no answer in 30 s is not available, also in the middle of a copy or a write. A file that does not exist in an available root fails at once.
 
 ## Pipeline
 
 1. **Prepare.** ffmpeg decodes the source into 16 kHz mono WAV, one file for each track. From this point the job does not read the source again.
-2. **Segment.** The daemon cuts each track at the start of a silence. The preferred length comes from the descriptor of the model. Parts with almost no speech are marked and not sent to a model.
+2. **Segment.** The daemon cuts each track at the start of a silence, or inside a silence if none starts in time. Only a part without a silence is cut in the sound. The preferred length comes from the descriptor of the model. Parts with almost no speech are marked and not sent to a model.
 3. **Detect the language.** This step runs only when the languages of the request need different models. See "Language detection".
 4. **Recognize.** Each segment goes to the model for its language. Its words are stored as soon as they arrive.
 5. **Separate speakers.** With `voice`, a diarization model processes the whole track. With `channel`, the track number is the speaker.

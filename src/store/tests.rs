@@ -187,9 +187,9 @@ fn an_end_makes_one_event_with_the_metadata() {
 fn a_rejected_message_makes_its_own_event_once() {
     let mut f = Fixture::new();
     let job = f.running("a");
-    for (sequence, id) in [(7, Some("a")), (7, Some("a")), (8, None)] {
+    for (message, id) in [("7", Some("a")), ("7", Some("a")), ("8", None)] {
         let rejection = Rejection {
-            sequence,
+            message,
             id,
             reason: "wrong",
             metadata: &Value::Null,
@@ -228,14 +228,37 @@ fn waiting_grows_and_starts_again_after_a_success() {
 }
 
 #[test]
-fn waiting_over_the_limit_fails_the_job() {
+fn waiting_over_the_limit_fails_the_job_after_one_more_attempt() {
     let mut f = Fixture::new();
     let job = f.running("a");
     f.db.wait(job, &problem("no storage", NOW)).unwrap();
-    f.db.wake(NOW.after(WAITING_LIMIT)).unwrap();
+    let late = NOW.after(WAITING_LIMIT);
+    f.db.wake(late).unwrap();
+    assert_eq!(f.state("a"), State::Queued);
+    f.db.start(job).unwrap();
+    f.db.wait(job, &problem("still no storage", late)).unwrap();
     assert_eq!(f.state("a"), State::Failed);
     let (_, body) = f.event();
-    assert_eq!(body["error"], "waited too long: no storage");
+    assert_eq!(body["error"], "waited too long: still no storage");
+}
+
+#[test]
+fn languages_of_a_track_end_the_waiting() {
+    let mut f = Fixture::new();
+    let job = f.running("a");
+    f.db.add_tracks(job, &[track()]).unwrap();
+    f.db.wait(job, &problem("away", NOW)).unwrap();
+    let track = f.db.tracks(job).unwrap()[0].row;
+    f.db.set_spans(track, (&[], &[])).unwrap();
+    assert_eq!(f.find("a").error, None);
+}
+
+#[test]
+fn a_job_that_the_database_does_not_know_has_ended() {
+    let mut f = Fixture::new();
+    let job = f.running("a");
+    assert!(!f.db.has_ended(job).unwrap());
+    assert!(f.db.has_ended(JobRow(job.0 + 1)).unwrap());
 }
 
 #[test]

@@ -8,7 +8,7 @@ use tokio::time::timeout;
 use super::{Connection, PAUSE, Queue};
 use crate::store::{Event, Timestamp};
 
-/// Some events come without a signal, such as that of a job that waited too long.
+/// A look without a signal costs one query and sends what was missed.
 const LOOK: Duration = Duration::from_secs(30);
 
 impl Queue {

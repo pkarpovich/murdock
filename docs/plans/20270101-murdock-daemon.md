@@ -137,7 +137,8 @@ Optional top-level `workers_dir`, default `~/Library/Application Support/murdock
 | Time limit from start of a worker to `ready` | 180 s |
 | Idle time before a worker stops | 10 min |
 | Retry in `waiting` | 1 min, doubled each time, at most 30 min |
-| Limit of `waiting` | 24 h |
+| Limit of `waiting` | 24 h, checked when an attempt fails, so a job always gets one more attempt after the Mac was off |
+| Storage without an answer | 30 s, counted again from each finished block of a copy or step of a write |
 
 ### Request rules
 
@@ -175,7 +176,7 @@ A unit that succeeds resets the retry interval and the 24 h limit of `waiting`.
 ### Segmentation
 
 - Frames of 30 ms with a step of 15 ms. A frame is silent when its RMS is under -40 dBFS.
-- The longest segment is `segment_seconds` of the model, the shortest is `min_segment_seconds`. The cut is at the first start of a silence between the shortest and the longest, or at the longest if there is none.
+- The longest segment is `segment_seconds` of the model, the shortest is `min_segment_seconds`. The cut is at the first start of a silence between the shortest and the longest. Without one it is at the longest if that point is silent, then at the last silent point of a silence that began before the shortest, and then at the longest.
 - A tail under 1 s is joined to the segment before it, which can then be up to 1 s over the longest. With no segment before it, it is a segment of its own.
 - A detector segment with under 10% of its frames (30 ms, no overlap) at or above -40 dBFS is not sent to the detector. Its label is unknown.
 - A recognition segment is stored with no words, and not sent, only when its frames at or above -40 dBFS are under 0.3 s together. A share would lose speech: 10% of a 120 s segment is 12 s.
@@ -209,7 +210,7 @@ Task 9 compares texts, so these are expected: the span rule changes one span at 
 
 ### Transcript file
 
-`[HH:MM:SS - HH:MM:SS] Speaker N: text`, UTF-8, one line for each utterance, times cut to whole seconds. With `none` there is no speaker part. The path is the source with the extension `.txt`. It is written as a hidden temporary file in the same directory, synced and renamed.
+`[HH:MM:SS - HH:MM:SS] Speaker N: text`, UTF-8, one line for each utterance, times cut to whole seconds. With `none` there is no speaker part. The path is the source with the extension `.txt`. It is written as the hidden temporary file `.<hash of the name>.murdock` in the same directory, synced and renamed.
 
 ### Worker protocol
 
@@ -228,7 +229,7 @@ The key set is at most 64 KiB, is saved beside the data, is fetched at start and
 - The daemon binds a durable pull consumer with explicit acknowledgement to the stream that has `jobs_subject`. It makes the consumer if it is missing. It never makes a stream.
 - A valid message is stored, then acknowledged. A message that is not valid makes no job. It makes a `failed` event with `"accepted": false` and is then terminated. The `id` is the one in the message, or null when it cannot be read.
 - If the store fails, the message is not acknowledged and comes again.
-- The `Nats-Msg-Id` of an event is `<id>:<state>` for a job, and `message:<stream sequence>:failed` for a message that made no job. It is a unique key in the event table, so a message that comes again after a crash makes no second event, and a wrong message with the id of a real job does not hide the event of that job.
+- The `Nats-Msg-Id` of an event is `<id>:<state>` for a job, and `message:<time of publication>:<stream sequence>:failed` for a message that made no job. It is a unique key in the event table, so a message that comes again after a crash makes no second event, and a wrong message with the id of a real job does not hide the event of that job.
 - Events are published in order and marked as sent only after JetStream confirms them.
 - If NATS cannot be reached, HTTP and the jobs go on. The connection is tried again without a limit.
 

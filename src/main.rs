@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::Context;
 use murdock::auth::{Authenticator, Keys};
 use murdock::config::{Config, Locations};
+use murdock::files::Storages;
 use murdock::http::{Api, router};
 use murdock::models::Models;
 use murdock::pipeline::Pipeline;
@@ -110,7 +111,7 @@ async fn serve(locations: &Locations, config: Config, models: Models) -> anyhow:
             store,
             workers: Workers::new(Limits::default()),
             models,
-            storage: config.storage,
+            storages: Storages::new(config.storage),
             work: locations.data.join("work"),
         },
         signal,

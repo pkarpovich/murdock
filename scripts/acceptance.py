@@ -91,6 +91,7 @@ def main() -> None:
     parser.add_argument("--only", nargs="*")
     options = parser.parse_args()
 
+    _nats(options.server, "stream", "info", options.stream)
     for case in json.loads(options.cases.read_text()):
         if options.only and case["name"] not in options.only:
             continue

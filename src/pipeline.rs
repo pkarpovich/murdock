@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -10,7 +9,7 @@ use tokio::task::spawn_blocking;
 use crate::audio::prepare::prepare;
 use crate::audio::segment::{Levels, detection_limits};
 use crate::audio::{RATE, cut};
-use crate::files::{FileError, Location};
+use crate::files::{ANSWER_LIMIT, FileError, Storages, ask};
 use crate::language::{Heard, spans};
 use crate::models::{Language, ModelName, Models, Recognizer};
 use crate::request::{Order, Speakers};
@@ -103,7 +102,7 @@ pub struct Pipeline {
     pub store: Store,
     pub workers: Workers,
     pub models: Arc<Models>,
-    pub storage: BTreeMap<String, PathBuf>,
+    pub storages: Storages,
     /// A directory for the decoded audio of the open jobs.
     pub work: PathBuf,
 }
@@ -228,7 +227,7 @@ impl Pipeline {
     }
 
     async fn prepare(&self, job: &Job) -> Result<(), Failure> {
-        let source = Location::of(&job.order.source, &self.storage)?;
+        let source = self.storages.locate(&job.order.source)?;
         let files = prepare(&source, job.order.speakers, &self.dir(job)).await?;
         let models = Arc::clone(&self.models);
         let order = job.order.clone();
@@ -390,11 +389,11 @@ impl Pipeline {
 
     async fn write(&self, job: &Job) -> Result<(), Failure> {
         let row = job.row;
-        let source = Location::of(&job.order.source, &self.storage)?;
+        let source = self.storages.locate(&job.order.source)?;
         let utterances = self.store.call(move |db| db.utterances(row)).await?;
-        blocking(move || {
+        ask(&source, ANSWER_LIMIT, move |source, pulse| {
             let text = transcript::render(&utterances.unwrap_or_default());
-            Ok(transcript::write(&source, &text)?)
+            transcript::write(source, &text, pulse)
         })
         .await?;
         self.store
