@@ -72,7 +72,7 @@ mise run deploy
 
 The command builds and signs `/Applications/Murdock.app`, installs the workers in `~/Library/Application Support/murdock/workers`, downloads the weights of the models and starts the LaunchAgent `dev.pkarpovich.murdock`. Use the same command for an update. An interrupted job continues after the start.
 
-macOS asks for access to a network volume when murdock reads it for the first time. Until somebody allows it, the jobs from that volume are in the state `waiting`.
+macOS asks for access to a network volume when murdock reads it for the first time. Until somebody allows it, the jobs from that volume are in the state `waiting`. If the NATS server or the authorization server is on the local network, macOS asks for access to that too. Without it the log repeats `client error: nats: IO error`.
 
 `/Applications/Murdock.app/Contents/MacOS/murdock` has three commands:
 

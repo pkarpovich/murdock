@@ -33,8 +33,7 @@ impl Queue {
             let options = ConnectOptions::new()
                 .name("murdock")
                 .retry_on_initial_connect()
-                .max_reconnects(None)
-                .event_callback(async |event| tracing::info!(%event, "NATS"));
+                .max_reconnects(None);
             match options.connect(&self.settings.url).await {
                 Ok(client) => break client,
                 Err(error) => tracing::error!(%error, "the address of NATS cannot be used"),

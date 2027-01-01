@@ -18,6 +18,8 @@
 	<string>__VERSION__</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Murdock takes requests from a NATS server on the local network and sends events to it.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
 	<string>Murdock reads recordings from network volumes and writes the text beside them.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
