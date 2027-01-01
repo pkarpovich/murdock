@@ -365,15 +365,15 @@ Tests sign tokens with a key made in the test and serve its key set from a local
 
 **Files:**
 - Create: `src/queue/mod.rs`, `src/queue/consumer.rs`, `src/queue/publisher.rs`, `tests/queue.rs`
-- Modify: `.mise.toml` (`nats-server`), `.github/workflows/ci.yml`, `src/main.rs`
+- Modify: `.mise.toml` (`nats-server`, which CI installs too), `src/main.rs`
 
-Follow "Queue rules". The consumer and the publisher are two tasks with one connection. The publisher wakes when the store has a new event and also every 30 s.
+Follow "Queue rules". The consumer and the publisher are two tasks with one connection. A durable name that belongs to a consumer of another subject is an error, so that murdock never takes the messages of another service. The publisher wakes when the store has a new event and also every 30 s.
 
-- [ ] a message becomes a job, and the same message again does not make a second one
-- [ ] a message that is not valid gives a `failed` event and does not come back. Three unreadable messages give three events, and a wrong message with the id of a running job does not change that job or its event
-- [ ] NATS stops and starts again: jobs go on, and every event arrives in order
-- [ ] the daemon is killed between the confirmation and the mark: the event is sent again with the same message id
-- [ ] gate is green
+- [x] a message becomes a job, and the same message again does not make a second one
+- [x] a message that is not valid gives a `failed` event and does not come back. Three unreadable messages give three events, and a wrong message with the id of a running job does not change that job or its event
+- [x] NATS stops and starts again: jobs go on, and every event arrives in order
+- [x] the daemon is killed between the confirmation and the mark: the event is sent again with the same message id
+- [x] gate is green
 
 ### Task 8: Installation on macOS
 

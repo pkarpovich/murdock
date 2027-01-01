@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::models::{Language, ModelName, Models};
 
 const ID_LENGTH: usize = 128;
-const METADATA_BYTES: usize = 64 * 1024;
+pub const METADATA_BYTES: usize = 64 * 1024;
 const SEPARABLE: [&str; 2] = ["ru", "en"];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

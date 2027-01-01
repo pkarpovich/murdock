@@ -6,6 +6,7 @@ pub mod http;
 pub mod language;
 pub mod models;
 pub mod pipeline;
+pub mod queue;
 pub mod request;
 pub mod scheduler;
 pub mod speech;

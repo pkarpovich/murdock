@@ -8,6 +8,7 @@ use murdock::config::{Config, Locations};
 use murdock::http::{Api, router};
 use murdock::models::Models;
 use murdock::pipeline::Pipeline;
+use murdock::queue::Queue;
 use murdock::scheduler::{Scheduler, Signal};
 use murdock::store::{Db, Store};
 use murdock::worker::{Limits, Workers};
@@ -79,6 +80,13 @@ async fn serve(locations: &Locations, config: Config, models: Models) -> anyhow:
         storage: config.storage.clone(),
         auth: Authenticator::new(&config.auth.issuer, &config.auth.audience, keys),
     });
+    let queue = Queue {
+        settings: config.nats,
+        store: store.clone(),
+        signal: signal.clone(),
+        models: Arc::clone(&models),
+        storage: config.storage.clone(),
+    };
     let scheduler = Scheduler {
         pipeline: Pipeline {
             store,
@@ -94,6 +102,7 @@ async fn serve(locations: &Locations, config: Config, models: Models) -> anyhow:
         result = scheduler.run() => result.context("the scheduler ended"),
         result = axum::serve(listener, router(Arc::clone(&api))) => result.context("serving HTTP"),
         never = api.auth.keys.refresh() => match never {},
+        never = queue.run() => match never {},
         result = stop_request() => result,
     };
     scheduler.pipeline.workers.stop().await;
