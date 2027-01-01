@@ -1,6 +1,10 @@
+pub mod audio;
 pub mod config;
+pub mod files;
+pub mod language;
 pub mod models;
 pub mod request;
 pub mod speech;
 pub mod store;
+pub mod transcript;
 pub mod worker;

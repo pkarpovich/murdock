@@ -28,7 +28,7 @@ parakeet-v3 had only two segments in 2 minutes of audio, so its speeds are rough
 | Audio | Time | Memory of senko |
 |---|---|---|
 | 20 min | 1.7 s | 0.7 GB |
-| 2 h 46 min | 21 to 24 s | 1.7 to 2.9 GB |
+| 2 h 59 min | 21 to 24 s | 1.7 to 2.9 GB |
 | 18 h 28 min | 111 s | 11.3 GB |
 
 The time to `ready` is 11 s. The first start after the installation took 101 s.
@@ -45,4 +45,4 @@ The GPU is slower on the first segment of each length. Both columns are therefor
 
 Diarization took the same 1.7 s alone and beside recognition.
 
-In turn, a recording of an hour waits 5 to 8 s for its diarization. An urgent job waits at most for one diarization in work: about 2 s for 20 minutes of audio, about 24 s for a podcast of 2 h 46 min.
+In turn, a recording of an hour waits 5 to 8 s for its diarization. An urgent job waits at most for one diarization in work: about 2 s for 20 minutes of audio, about 24 s for a podcast of 2 h 59 min.

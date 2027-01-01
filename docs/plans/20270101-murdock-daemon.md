@@ -198,7 +198,7 @@ The letter rule exists because the detector invents short English phrases on sil
 With `voice`:
 
 - A word belongs to the turn that holds its middle. When turns overlap, only the turn with the latest start is looked at. A word outside all turns takes the speaker of the word before it, and words before the first known speaker take that speaker. With no turns at all, every word is speaker 1.
-- At a change of speaker, the change moves to the widest pause between two words, when that pause is at least 0.1 s and wider than the pause at the change. Only pauses whose middle is within 0.5 s of the start of the first word after the change are looked at. Of two equal pauses the earlier one is taken.
+- At a change of speaker, the change moves to the widest pause between two words, when that pause is at least 0.1 s and wider than the pause at the change. Only pauses whose middle is within 0.5 s of the start of the first word after the change are looked at. Of two equal pauses the earlier one is taken. A change does not move past another change.
 - Words in a row with one speaker are one utterance. Speakers are numbered from 1 in the order they first speak.
 
 With `channel`, the first channel is speaker 1. With `channel` and `none`, a pause over 1.5 s starts a new utterance. Utterances of two channels are ordered by start time.
@@ -304,7 +304,8 @@ The supervisor has one worker for each model and one call: give a request and an
 
 **Files:**
 - Create: `src/audio/mod.rs`, `src/audio/prepare.rs`, `src/audio/segment.rs`, `src/language.rs`, `src/transcript.rs`
-- Create: `tests/fixtures/` with short generated WAV files
+- Create: `src/files.rs`, the place of a source and the two kinds of its errors, which the transcript needs too
+- Modify: `.github/workflows/ci.yml`, which installs ffmpeg. The tests make their audio themselves
 
 Everything except `prepare.rs` and the file write is pure: samples or words in, values out. That makes each rule a table test.
 
@@ -312,14 +313,14 @@ Everything except `prepare.rs` and the file write is pure: samples or words in, 
 
 The daemon first copies the source into the directory of the job with its own file calls and checks that the size is the same. `ffprobe` and `ffmpeg` read only the copy, and it is removed after decoding. So a NAS that goes away in the middle is a typed input/output error, never a recording that looks complete and has half of the text.
 
-Errors of this step have two kinds. Not available: the root of the storage is missing or is an empty directory, or the copy gives a permission, input/output or disk-full error. Failed: the file is missing in an available root or at an absolute path, or ffmpeg does not find audio. The last line of ffmpeg's stderr is in the message.
+Errors of this step have two kinds. Not available: the root of the storage is missing or is an empty directory, or the copy gives a permission, input/output or disk-full error. Failed: the file is missing in an available root or at an absolute path, or ffmpeg does not find audio. The last line of ffmpeg's stderr is in the message. `ffprobe` and `ffmpeg` have a limit of 30 min.
 
-- [ ] segmentation, speech share, labels and spans follow Technical Details, with a table test for each rule
-- [ ] speakers and utterances follow Technical Details, with tests for a word outside all turns, a moved change of speaker and two channels that overlap
-- [ ] a 120 s recognition segment with 8 s of speech reaches the model, and the two examples of the span rule give the stated answers
-- [ ] prepare works on generated audio and video, and each error gets the right kind, a source that is cut off during the copy included
-- [ ] the transcript file replaces an old one whole, and a failed write leaves the old one
-- [ ] gate is green
+- [x] segmentation, speech share, labels and spans follow Technical Details, with a table test for each rule
+- [x] speakers and utterances follow Technical Details, with tests for a word outside all turns, a moved change of speaker and two channels that overlap
+- [x] a 120 s recognition segment with 8 s of speech reaches the model, and the two examples of the span rule give the stated answers
+- [x] prepare works on generated audio and video, and each error gets the right kind, a source that is cut off during the copy included
+- [x] the transcript file replaces an old one whole, and a failed write leaves the old one
+- [x] gate is green
 
 ### Task 5: Pipeline and scheduler
 
