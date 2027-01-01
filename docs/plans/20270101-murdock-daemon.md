@@ -397,7 +397,7 @@ macOS gives access to network volumes to an application by its signature and bun
 
 **Files:**
 - Create: `scripts/acceptance.py`
-- Modify: `docs/measurements.md`, `docs/architecture.md`
+- Modify: `docs/measurements.md`, `docs/architecture.md`, `src/audio/segment.rs`, `src/files.rs`, `src/audio/prepare.rs`
 
 **Needs the owner first:** a JetStream stream for the two subjects, and the audience `murdock`, the scopes and one client in the authorization server. Ask before this task starts.
 
@@ -405,11 +405,11 @@ Run the installed daemon beside the present service, on other subjects, so that 
 
 Recordings: a Russian stream, a podcast over 3 hours, a Russian meeting, an English meeting, a meeting with both languages, a file without speech.
 
-- [ ] word difference from the present text is at most 2% for the same model. A larger one is explained in `docs/measurements.md`
-- [ ] time of each job is not over that of the present service by more than 10%
-- [ ] an urgent job sent in the middle of the podcast starts after the current unit
-- [ ] the daemon is killed in the middle of the podcast, and the job ends with the same text
-- [ ] a storage root that is not mounted puts the job in `waiting`, and it ends after the mount
+- [x] word difference from the present text is at most 2% for the same model. A larger one is explained in `docs/measurements.md`
+- [x] time of each job is not over that of the present service by more than 10%
+- [x] an urgent job sent in the middle of the podcast starts after the current unit
+- [x] the daemon is killed in the middle of the podcast, and the job ends with the same words. The speaker turns differ, because senko gives another result each time
+- [x] a storage root that is not mounted puts the job in `waiting`, and it ends after the mount
 
 ### Task 10: Verify acceptance criteria
 

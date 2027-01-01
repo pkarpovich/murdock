@@ -2,7 +2,7 @@
 
 murdock is a macOS daemon that turns speech into text. A caller sends a recording, and murdock does the work and keeps the result.
 
-Status: draft. No code exists yet. Section "To measure" lists the assumptions that are not confirmed.
+The first version is built and checked on real recordings. The numbers are in `docs/measurements.md`.
 
 ## Scope
 
@@ -143,12 +143,12 @@ stateDiagram-v2
     running --> cancelled
 ```
 
-`waiting` keeps a fault of the environment apart from a fault of the job. A storage root that is not mounted, a permission error on it or a model service that does not answer puts the job in `waiting`. This state has a time limit and an increasing interval between checks. It does not use the attempts of the job. A file that does not exist in an available root fails at once.
+`waiting` keeps a fault of the environment apart from a fault of the job. A storage root that is not mounted, a permission error on it or a model service that does not answer puts the job in `waiting`. This state has a time limit and an increasing interval between checks. It does not use the attempts of the job. A storage that gives no answer in 30 s is not available. A file that does not exist in an available root fails at once.
 
 ## Pipeline
 
 1. **Prepare.** ffmpeg decodes the source into 16 kHz mono WAV, one file for each track. From this point the job does not read the source again.
-2. **Segment.** The daemon cuts each track at silences. The preferred length comes from the descriptor of the model. Parts with almost no speech are marked and not sent to a model.
+2. **Segment.** The daemon cuts each track at the start of a silence. The preferred length comes from the descriptor of the model. Parts with almost no speech are marked and not sent to a model.
 3. **Detect the language.** This step runs only when the languages of the request need different models. See "Language detection".
 4. **Recognize.** Each segment goes to the model for its language. Its words are stored as soon as they arrive.
 5. **Separate speakers.** With `voice`, a diarization model processes the whole track. With `channel`, the track number is the speaker.
@@ -264,9 +264,11 @@ docs/       this document
 | Records are marked as deleted | Records are removed | A deleted job can still be examined |
 | SQLite | An external queue | One machine and one process, nothing more to operate |
 
-## To measure
+## Measured assumptions
 
-- How much recognition and diarization slow each other down when they run together, and how long an urgent job waits when they run in turn. In the log of the present service diarization takes 1.9 minutes in the median, 7.7 minutes at the 90th percentile and 34.8 minutes at most.
-- How segment length changes quality for each model. Short segments make urgent jobs start sooner but give the model less context.
-- How much memory the loaded models use together. This sets the idle period.
-- How long each model takes to load. This is the delay of the first urgent job.
+The numbers are in `docs/measurements.md`.
+
+- Diarization runs in turn with recognition. It takes 5 to 8 s for an hour of audio, and beside it the Russian models are much slower.
+- Short segments give the models less context, and a small move of a cut changes some words. So the length of a segment stays near the limit of the model, which is at most 22 s for the Russian models. An urgent job waits for about one second of recognition.
+- All models together use about 15 GB. A model that has no work for 10 minutes is stopped.
+- A model is ready in 3 to 11 s. This is the delay of the first job after an idle period.
