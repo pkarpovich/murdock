@@ -148,6 +148,7 @@ Optional top-level `workers_dir`, default `~/Library/Application Support/murdock
 - `voice` is refused when there is no diarization model. A request that needs detection is refused when there is no detector.
 - Languages that resolve to different models need detection. Detection separates `ru` (Cyrillic) and `en` (Latin) only. Any other combination is refused. Languages that resolve to one model need no detection.
 - `speakers: channel` needs exactly two channels. This is found in the prepare step and fails the job.
+- A source with the extension `.txt` is refused, because the transcript would replace it.
 - `metadata` is over its limit: refused. The NATS payload limit is 1 MiB by default, and an event that cannot be published would block all later ones.
 - The same id again gives the existing job and no new one. The id of a deleted job is refused.
 
@@ -241,18 +242,18 @@ The key set is at most 64 KiB, is saved beside the data, is fetched at start and
 
 The store is the only module with SQL. Every later module uses its methods, so the state rules live in one place. rusqlite blocks, so one connection sits behind a mutex and is used through `spawn_blocking`. WAL mode, foreign keys on, `user_version` for the schema version.
 
-Tables: `jobs` (row number, id, request JSON, priority, state, error, waiting since, retry at, created, ended, deleted), `tracks`, `segments` (track, start, end, purpose `detect` or `recognize`, model, attempts, words JSON, done), `turns`, `utterances`, `events` (message id unique, job or null, body, sent at).
+Tables: `jobs` (with the utterances), `tracks` (with the spans and the turns), `segments` (times in samples, with the words) and `events` (message id unique, job or null, body, sent at). Lists are JSON in a column, because they are always read and written whole.
 
 `models.rs` reads the descriptors, because the checks of a request need them. Two models with one name, a default that does not exist or does not support its language, more than one detector or more than one diarization model stop the daemon at start with the reason.
 
 `request.rs` holds the serde types and one pure `validate` that both inputs call. Its error lists every reason, not the first one.
 
-- [ ] the crate builds, `mise run check` and CI run the whole gate on macOS, `rust-style` lints are in `Cargo.toml`
-- [ ] configuration and descriptors load, `--check-config` reports the key or the descriptor that is wrong
-- [ ] requests are validated by all rules in "Request rules", with a table test for each rule
-- [ ] the store has insert with a repeated id, next job by priority and arrival, state changes, stored results of steps, deletion, and the event in the same transaction
-- [ ] tests for the store: a restart returns `running` to `queued`, an illegal state change is an error, a failed transaction leaves neither the state nor the event
-- [ ] gate is green
+- [x] the crate builds, `mise run check` and CI run the whole gate on macOS, `rust-style` lints are in `Cargo.toml`
+- [x] configuration and descriptors load, `--check-config` reports the key or the descriptor that is wrong
+- [x] requests are validated by all rules in "Request rules", with a table test for each rule
+- [x] the store has insert with a repeated id, next job by priority and arrival, state changes, stored results of steps, deletion, and the event in the same transaction
+- [x] tests for the store: a restart returns `running` to `queued`, an illegal state change is an error, a failed transaction leaves neither the state nor the event
+- [x] gate is green
 
 ### Task 2: Workers and the measurement of diarization
 

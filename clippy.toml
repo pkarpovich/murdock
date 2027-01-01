@@ -1,0 +1,2 @@
+too-many-arguments-threshold = 3
+allow-unwrap-in-tests = true
