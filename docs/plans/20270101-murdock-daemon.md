@@ -282,7 +282,7 @@ Decisions:
 - [x] the three workers answer the protocol, with tests on fake model modules for word joining, errors and prints that must not reach the protocol
 - [x] CI runs the Python gate without the model packages
 - [x] `docs/measurements.md` has the numbers, the commands and the machine
-- [ ] the result is shown to the owner, who decides: diarization in turn or beside recognition. Without an answer, build it in turn
+- [x] the result is shown to the owner, who decides: diarization in turn or beside recognition. Decided: in turn
 - [x] gate is green
 
 ### Task 3: Worker supervisor
@@ -293,12 +293,12 @@ Decisions:
 
 The supervisor has one worker for each model and one call: give a request and an audio length, get words, turns or an error. It starts the worker on first use in its own process group, waits for `ready`, applies the time limit, and on a limit, an exit or a protocol error kills the group and starts again at the next request. An idle worker gets its stdin closed, and is killed if it does not exit in 10 s. Its stderr goes to the log with the model name.
 
-`fake_worker` is a second binary of the crate, which tests find through `CARGO_BIN_EXE_fake_worker`. The bundle does not include it. Its arguments choose what it does: answer, hang, exit, write garbage, answer with another id, start slowly, leave a child process behind.
+`fake_worker` is a second binary of the crate, which tests find through `CARGO_BIN_EXE_fake_worker`. The bundle does not include it. Its argument chooses how it starts and ends. The file name of the audio chooses how it answers, so one process can give a good and a bad answer.
 
-- [ ] normal requests, one process reused for several, idle stop
-- [ ] every failure of `fake_worker` gives the right error, and the next request works
-- [ ] no process of the group is alive after a kill, after the daemon stops, or after the daemon is killed while the worker hangs
-- [ ] gate is green
+- [x] normal requests, one process reused for several, idle stop
+- [x] every failure of `fake_worker` gives the right error, and the next request works
+- [x] no process of the group is alive after a kill, after the daemon stops, or after the daemon is killed while the worker hangs
+- [x] gate is green
 
 ### Task 4: Audio and text rules
 

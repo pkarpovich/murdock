@@ -221,7 +221,7 @@ worker -> {"type": "error", "id": "42", "kind": "unavailable", "message": "…"}
 
 There are two queues, `urgent` and `normal`, each in order of arrival. One segment is recognized at a time. Before each segment the scheduler looks at the urgent queue first. An urgent job waits for the current segment, not for the current job.
 
-Diarization needs the whole track and cannot be divided. Whether it runs beside recognition or in turn with it is open, see "To measure".
+Diarization needs the whole track and cannot be divided. It runs in turn with recognition: it takes 5 to 8 s for an hour of audio, and beside it the Russian models lose 27 to 38% of their speed. An urgent job waits at most for one diarization in work. The numbers are in `docs/measurements.md`.
 
 ## Storage
 
