@@ -5,12 +5,9 @@ murdock is a macOS daemon that turns recordings into text. It takes a request ov
 ## Requirements
 
 - A Mac with Apple silicon.
-- [mise](https://mise.jdx.dev), which installs Rust, uv and the other tools of the project.
-- ffmpeg and fish from Homebrew: `brew install ffmpeg fish`. The installation script is in fish.
-- The `nats` command for the examples below: `brew install nats-io/nats-tools/nats`.
-- Exactly one "Developer ID Application" identity in the keychain. macOS connects the access to network volumes with the signature of the application. An unsigned program loses this access with each build.
 - A NATS server with JetStream.
 - An OAuth 2.0 authorization server with the `client_credentials` grant.
+- The `nats` command for the examples below: `brew install nats-io/nats-tools/nats`.
 
 ## Configuration
 
@@ -68,19 +65,22 @@ A request from the queue needs no token. Access to the subject is the authorizat
 ## Installation
 
 ```sh
-mise run deploy
+brew install --cask pkarpovich/apps/murdock
+murdock install
 ```
 
-The command builds and signs `/Applications/Murdock.app`, installs the workers in `~/Library/Application Support/murdock/workers`, downloads the weights of the models and starts the LaunchAgent `dev.pkarpovich.murdock`. Use the same command for an update. An interrupted job continues after the start.
+`murdock install` installs the workers in `~/Library/Application Support/murdock/workers`, downloads the weights of the models and starts the LaunchAgent `dev.pkarpovich.murdock`. The first time it downloads several gigabytes. If the configuration has `workers_dir`, the workers there are yours and the command does not change them.
+
+After `brew upgrade`, run `murdock install` again. Until then the old version continues to work. An interrupted job continues after the start.
 
 macOS asks for access to a network volume when murdock reads it for the first time. Until somebody allows it, the jobs from that volume are in the state `waiting`. If the NATS server or the authorization server is on the local network, macOS asks for access to that too. Without it the log repeats `client error: nats: IO error`.
 
-`/Applications/Murdock.app/Contents/MacOS/murdock` has three commands:
+`murdock` has three commands:
 
 | Command | Result |
 |---|---|
 | `murdock --check-config` | Checks the configuration and the model descriptors |
-| `murdock install` | Starts the LaunchAgent, or starts it again with a changed configuration |
+| `murdock install` | Installs the workers and starts the LaunchAgent, or starts it again after an upgrade or with a changed configuration |
 | `murdock uninstall` | Stops and removes the LaunchAgent. The configuration, the jobs and the logs stay |
 
 ## Use
@@ -119,4 +119,19 @@ When the job ends, the text is in `talk.txt` beside `talk.m4a`, and murdock send
 
 ## Development
 
+[mise](https://mise.jdx.dev) installs Rust, uv and the other tools of the project. ffmpeg and fish come from Homebrew: `brew install ffmpeg fish`.
+
 `mise run check` runs all checks. It needs ffmpeg, but no model, GPU or network storage.
+
+`mise run deploy` builds and signs `/Applications/Murdock.app` from the source and runs `murdock install`. It needs exactly one "Developer ID Application" identity in the keychain. macOS connects the access to network volumes with the signature of the application. An unsigned program loses this access with each build.
+
+## Release
+
+A push to `main` runs only the checks. A tag makes the version:
+
+1. Set `version` in `Cargo.toml` in the pull request, run `cargo build` to update `Cargo.lock`, and merge it.
+2. Make a release with the tag `v<version>` on `main`, or push only the tag. Without a release, the workflow makes one with generated notes.
+
+`.github/workflows/release.yml` then runs the checks, signs and notarizes the application, adds it to the release and writes the cask from `packaging/murdock.rb` to the Homebrew tap. A tag that differs from `Cargo.toml` is refused. To correct a release, make a new version.
+
+The workflow needs these secrets: `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT` and `HOMEBREW_TAP_TOKEN`.

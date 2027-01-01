@@ -34,6 +34,17 @@ pub enum ServiceError {
     StillLoaded(String),
 }
 
+/// The resources of the application that holds `program`.
+///
+/// # Errors
+/// When the program is not in the application.
+pub fn resources(program: &Path) -> Result<PathBuf, ServiceError> {
+    match program.ancestors().nth(2) {
+        Some(contents) if program.ends_with(EXECUTABLE) => Ok(contents.join("Resources")),
+        _ => Err(ServiceError::NotBundled(program.to_path_buf())),
+    }
+}
+
 /// The `LaunchAgent` of one user.
 #[derive(Debug)]
 pub struct Service {
@@ -80,9 +91,7 @@ impl Service {
     /// # Errors
     /// When the program is not in the application, or a file or launchd refuses the change.
     pub fn install(&self, program: &Path) -> Result<(), ServiceError> {
-        if !program.ends_with(EXECUTABLE) {
-            return Err(ServiceError::NotBundled(program.to_path_buf()));
-        }
+        resources(program)?;
         self.unload()?;
         let (plist, log) = (self.plist(), self.log());
         create_parent(&plist)?;
@@ -283,6 +292,15 @@ esac
         mac.service.uninstall().unwrap();
         assert!(!mac.service.plist().exists());
         mac.service.uninstall().unwrap();
+    }
+
+    #[test]
+    fn the_resources_are_beside_the_program_directory() {
+        let program = Path::new("/Applications/Murdock.app/Contents/MacOS/murdock");
+        assert_eq!(
+            resources(program).unwrap(),
+            Path::new("/Applications/Murdock.app/Contents/Resources")
+        );
     }
 
     #[test]

@@ -14,9 +14,13 @@ fi
 cargo build --release --locked --bin murdock
 version="$(cargo metadata --no-deps --format-version 1 | plutil -extract packages.0.version raw -)"
 
-mkdir -p "$app/Contents/MacOS"
+resources="$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$resources"
 install -m 755 target/release/murdock "$app/Contents/MacOS/murdock"
 sed "s/__VERSION__/$version/" Info.plist.template >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
+install -m 755 scripts/install_workers.sh "$resources/install_workers.sh"
+install -m 644 scripts/load_models.py "$resources/load_models.py"
+rsync -a --delete --delete-excluded --exclude '.*_cache' --exclude .venv --exclude __pycache__ --exclude tests workers "$resources/"
 codesign --force --sign "$identities" --options runtime --timestamp "$app"
 codesign --verify --strict --verbose=2 "$app"

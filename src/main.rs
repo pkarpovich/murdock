@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use murdock::models::Models;
 use murdock::pipeline::Pipeline;
 use murdock::queue::Queue;
 use murdock::scheduler::{Scheduler, Signal};
-use murdock::service::Service;
+use murdock::service::{Service, resources};
 use murdock::store::{Db, Store};
 use murdock::worker::{Limits, Workers};
 use tokio::net::TcpListener;
@@ -36,13 +36,7 @@ fn main() -> anyhow::Result<ExitCode> {
             let (locations, ..) = load()?;
             println!("{} is valid", locations.config.display());
         }
-        ["install"] => {
-            load()?;
-            let program = std::env::current_exe().context("finding the program")?;
-            let service = service()?;
-            service.install(&program)?;
-            println!("murdock is started, its log is {}", service.log().display());
-        }
+        ["install"] => install()?,
         ["uninstall"] => service()?.uninstall()?,
         _ => {
             eprintln!("{USAGE}");
@@ -50,6 +44,35 @@ fn main() -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn install() -> anyhow::Result<()> {
+    // Homebrew starts the program through a link, and launchd must get the path in the application.
+    let program = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .context("finding the program")?;
+    let resources = resources(&program)?;
+    let locations = Locations::from_env()?;
+    let config = Config::load(&locations.config)?;
+    let bundled = resources.join("workers");
+    let source = config.workers_dir.as_ref().unwrap_or(&bundled);
+    Models::load(source, &config.defaults).context("loading the models")?;
+    let service = service()?;
+    service.uninstall()?;
+    if config.workers_dir.is_none() {
+        println!("installing the workers, the first time downloads several gigabytes");
+        let status = Command::new(resources.join("install_workers.sh"))
+            .args([&bundled, &config.workers_dir(&locations)])
+            .status()
+            .context("starting install_workers.sh")?;
+        anyhow::ensure!(
+            status.success(),
+            "the workers were not installed, so murdock is stopped: {status}"
+        );
+    }
+    service.install(&program)?;
+    println!("murdock is started, its log is {}", service.log().display());
+    Ok(())
 }
 
 fn service() -> anyhow::Result<Service> {

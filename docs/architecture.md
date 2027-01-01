@@ -247,6 +247,7 @@ Locations follow macOS practice: `~/.config/murdock/config.toml` for settings, `
 ```
 src/        the daemon
 workers/    one directory for each worker: program, environment, descriptors
+packaging/  the Homebrew cask
 scripts/    installation, measurements and the comparison with another transcript
 tests/      tests of the whole daemon with a worker that has no model
 docs/       this document, the measurements and the plans
