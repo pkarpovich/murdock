@@ -1,0 +1,121 @@
+# murdock
+
+murdock is a macOS daemon that turns recordings into text. It takes a request over HTTP or from a NATS JetStream subject, recognizes the speech with local models, can separate the speakers, and writes the text beside the recording. `docs/architecture.md` is the design.
+
+## Requirements
+
+- A Mac with Apple silicon.
+- [mise](https://mise.jdx.dev), which installs Rust, uv and the other tools of the project.
+- ffmpeg from Homebrew: `brew install ffmpeg`.
+- Exactly one "Developer ID Application" identity in the keychain. macOS connects the access to network volumes with the signature of the application. An unsigned program loses this access with each build.
+- A NATS server with JetStream.
+- An OAuth 2.0 authorization server with the `client_credentials` grant.
+
+## Configuration
+
+Write `~/.config/murdock/config.toml` before the installation:
+
+```toml
+listen = "127.0.0.1:8791"
+
+[auth]
+issuer = "https://auth.example.com"
+audience = "murdock"
+jwks_url = "https://auth.example.com/jwks.json"
+
+[nats]
+url = "nats://nats.example.com:4222"
+jobs_subject = "murdock.jobs"
+events_subject = "murdock.events"
+durable = "murdock"
+
+[storage]
+media = "/Volumes/media"
+
+[defaults]
+ru = "gigaam-v3"
+en = "parakeet-v3"
+```
+
+- All keys are required, except `storage` and `workers_dir`. An unknown key is an error.
+- `[storage]` names the roots that a request can use in `{"storage": "media", "path": "…"}`.
+- `[defaults]` names the recognition model of each language. The names are in `workers/*/models/*.toml`.
+
+## NATS
+
+murdock does not make streams. One stream or two must hold both subjects:
+
+```sh
+nats stream add MURDOCK --subjects 'murdock.jobs,murdock.events' --defaults
+```
+
+murdock makes the durable consumer on that stream itself. Without NATS, HTTP and the jobs continue, and the events wait.
+
+## Authorization server
+
+Each call over HTTP needs a JWT access token (RFC 9068) signed with `RS256`. The server must issue it with the audience `murdock` and these scopes:
+
+| Scope | Calls |
+|---|---|
+| `murdock:read` | `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/result` |
+| `murdock:write` | `POST /v1/jobs`, `DELETE /v1/jobs/{id}` |
+
+Register one confidential client for each caller, with the `client_credentials` grant, the audience and the scopes that it needs. Ask for the scope and the audience in the token request, because some servers leave the audience out of the token without that.
+
+A request from the queue needs no token. Access to the subject is the authorization.
+
+## Installation
+
+```sh
+mise run deploy
+```
+
+The command builds and signs `/Applications/Murdock.app`, installs the workers in `~/Library/Application Support/murdock/workers`, downloads the weights of the models and starts the LaunchAgent `dev.pkarpovich.murdock`. Use the same command for an update. An interrupted job continues after the start.
+
+macOS asks for access to a network volume when murdock reads it for the first time. Until somebody allows it, the jobs from that volume are in the state `waiting`.
+
+`/Applications/Murdock.app/Contents/MacOS/murdock` has three commands:
+
+| Command | Result |
+|---|---|
+| `murdock --check-config` | Checks the configuration and the model descriptors |
+| `murdock install` | Starts the LaunchAgent, or starts it again with a changed configuration |
+| `murdock uninstall` | Stops and removes the LaunchAgent. The configuration, the jobs and the logs stay |
+
+## Use
+
+Over HTTP:
+
+```sh
+curl http://127.0.0.1:8791/v1/jobs \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"source": {"path": "/Users/me/talk.m4a"}, "languages": ["ru"], "speakers": "voice"}'
+```
+
+Over the queue, where `id` is required:
+
+```sh
+nats pub --jetstream murdock.jobs \
+  '{"id": "episode-42", "source": {"storage": "media", "path": "podcasts/42.mp3"}, "languages": ["ru", "en"]}'
+```
+
+When the job ends, the text is in `talk.txt` beside `talk.m4a`, and murdock sends an event to the events subject:
+
+```json
+{"id": "episode-42", "state": "done", "error": null, "metadata": null}
+```
+
+`GET /v1/jobs/{id}` shows the state and the progress. All fields of a request are in `docs/architecture.md`, section "Request".
+
+## Files
+
+| What | Where |
+|---|---|
+| Configuration | `~/.config/murdock/config.toml` |
+| Database, key set and temporary audio | `~/Library/Application Support/murdock` |
+| Log | `~/Library/Logs/murdock/murdock.log` |
+
+## Development
+
+`mise run check` runs all checks. It needs ffmpeg, but no model, GPU or network storage.

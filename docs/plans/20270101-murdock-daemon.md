@@ -378,7 +378,7 @@ Follow "Queue rules". The consumer and the publisher are two tasks with one conn
 ### Task 8: Installation on macOS
 
 **Files:**
-- Create: `src/service.rs`, `Info.plist.template`, `scripts/bundle.sh`, `scripts/deploy.fish`, `README.md`
+- Create: `src/service.rs`, `Info.plist.template`, `scripts/bundle.sh`, `scripts/deploy.fish`, `scripts/load_models.py`, `README.md`
 - Modify: `src/main.rs`, `.mise.toml`
 
 macOS gives access to network volumes to an application by its signature and bundle id. An unsigned binary loses the access with each build, and the log of the present service has this permission error. So the daemon ships as `Murdock.app` with the id `dev.pkarpovich.murdock`, signed with a Developer ID that is found in the keychain, never written in the repository. The id must never change.
@@ -388,10 +388,10 @@ macOS gives access to network volumes to an application by its signature and bun
 - `mise run deploy` builds, signs, copies the app and the workers, and runs `uv sync --frozen` in each worker directory outside the bundle, because a file added to a bundle breaks its signature. Then it starts each model once without a time limit, so the weights are downloaded here and not inside the 180 s limit of the daemon. It fails if a model does not reach `ready`.
 - On SIGTERM the daemon stops taking units, closes the workers and exits within 20 s.
 
-- [ ] `install` and `uninstall` work, with tests on the generated plist and paths
-- [ ] the bundle passes `codesign --verify --strict`
-- [ ] README: installation, configuration, a client in the authorization server, a request over HTTP and over the queue, where the logs are
-- [ ] gate is green
+- [x] `install` and `uninstall` work, with tests on the generated plist and paths
+- [x] the bundle passes `codesign --verify --strict`
+- [x] README: installation, configuration, a client in the authorization server, a request over HTTP and over the queue, where the logs are
+- [x] gate is green
 
 ### Task 9: Check on real recordings
 

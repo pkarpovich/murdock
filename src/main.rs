@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,13 +11,14 @@ use murdock::models::Models;
 use murdock::pipeline::Pipeline;
 use murdock::queue::Queue;
 use murdock::scheduler::{Scheduler, Signal};
+use murdock::service::Service;
 use murdock::store::{Db, Store};
 use murdock::worker::{Limits, Workers};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "usage: murdock [--check-config]";
+const USAGE: &str = "usage: murdock [--check-config | install | uninstall]";
 
 fn main() -> anyhow::Result<ExitCode> {
     let mut arguments = Vec::new();
@@ -33,12 +35,28 @@ fn main() -> anyhow::Result<ExitCode> {
             let (locations, ..) = load()?;
             println!("{} is valid", locations.config.display());
         }
+        ["install"] => {
+            load()?;
+            let program = std::env::current_exe().context("finding the program")?;
+            let service = service()?;
+            service.install(&program)?;
+            println!("murdock is started, its log is {}", service.log().display());
+        }
+        ["uninstall"] => service()?.uninstall()?,
         _ => {
             eprintln!("{USAGE}");
             return Ok(ExitCode::from(2));
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn service() -> anyhow::Result<Service> {
+    Ok(Service {
+        launchctl: PathBuf::from("/bin/launchctl"),
+        home: std::env::home_dir().context("HOME is not set")?,
+        user: rustix::process::getuid().as_raw(),
+    })
 }
 
 fn load() -> anyhow::Result<(Locations, Config, Models)> {

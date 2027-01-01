@@ -9,6 +9,7 @@ pub mod pipeline;
 pub mod queue;
 pub mod request;
 pub mod scheduler;
+pub mod service;
 pub mod speech;
 pub mod store;
 pub mod transcript;

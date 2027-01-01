@@ -9,6 +9,9 @@ rust = { version = "1.101", components = "rustfmt,clippy" }
 [tasks.build]
 run = "cargo build"
 
+[tasks.deploy]
+run = "scripts/deploy.fish"
+
 [tasks.fmt]
 run = ["cargo fmt --all", "ruff format workers scripts", "ruff check --fix workers scripts"]
 
