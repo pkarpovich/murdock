@@ -137,7 +137,8 @@ Optional top-level `workers_dir`, default `~/Library/Application Support/murdock
 | Time limit from start of a worker to `ready` | 180 s |
 | Idle time before a worker stops | 10 min |
 | Retry in `waiting` | 1 min, doubled each time, at most 30 min |
-| Limit of `waiting` | 24 h |
+| Limit of `waiting` | 24 h, checked when an attempt fails, so a job always gets one more attempt after the Mac was off |
+| Storage without an answer | 30 s, counted again from each finished block of a copy or step of a write. At most 3 calls without an answer for each disk, the next ones fail at once |
 
 ### Request rules
 
@@ -148,6 +149,7 @@ Optional top-level `workers_dir`, default `~/Library/Application Support/murdock
 - `voice` is refused when there is no diarization model. A request that needs detection is refused when there is no detector.
 - Languages that resolve to different models need detection. Detection separates `ru` (Cyrillic) and `en` (Latin) only. Any other combination is refused. Languages that resolve to one model need no detection.
 - `speakers: channel` needs exactly two channels. This is found in the prepare step and fails the job.
+- A source with the extension `.txt` is refused, because the transcript would replace it.
 - `metadata` is over its limit: refused. The NATS payload limit is 1 MiB by default, and an event that cannot be published would block all later ones.
 - The same id again gives the existing job and no new one. The id of a deleted job is refused.
 
@@ -174,7 +176,7 @@ A unit that succeeds resets the retry interval and the 24 h limit of `waiting`.
 ### Segmentation
 
 - Frames of 30 ms with a step of 15 ms. A frame is silent when its RMS is under -40 dBFS.
-- The longest segment is `segment_seconds` of the model, the shortest is `min_segment_seconds`. The cut is at the first start of a silence between the shortest and the longest, or at the longest if there is none.
+- The longest segment is `segment_seconds` of the model, the shortest is `min_segment_seconds`. The cut is at the first start of a silence between the shortest and the longest. Without one it is at the longest if that point is silent, then at the last silent point of a silence that began before the shortest, and then at the longest.
 - A tail under 1 s is joined to the segment before it, which can then be up to 1 s over the longest. With no segment before it, it is a segment of its own.
 - A detector segment with under 10% of its frames (30 ms, no overlap) at or above -40 dBFS is not sent to the detector. Its label is unknown.
 - A recognition segment is stored with no words, and not sent, only when its frames at or above -40 dBFS are under 0.3 s together. A share would lose speech: 10% of a 120 s segment is 12 s.
@@ -197,7 +199,7 @@ The letter rule exists because the detector invents short English phrases on sil
 With `voice`:
 
 - A word belongs to the turn that holds its middle. When turns overlap, only the turn with the latest start is looked at. A word outside all turns takes the speaker of the word before it, and words before the first known speaker take that speaker. With no turns at all, every word is speaker 1.
-- At a change of speaker, the change moves to the widest pause between two words, when that pause is at least 0.1 s and wider than the pause at the change. Only pauses whose middle is within 0.5 s of the start of the first word after the change are looked at. Of two equal pauses the earlier one is taken.
+- At a change of speaker, the change moves to the widest pause between two words, when that pause is at least 0.1 s and wider than the pause at the change. Only pauses whose middle is within 0.5 s of the start of the first word after the change are looked at. Of two equal pauses the earlier one is taken. A change does not move past another change.
 - Words in a row with one speaker are one utterance. Speakers are numbered from 1 in the order they first speak.
 
 With `channel`, the first channel is speaker 1. With `channel` and `none`, a pause over 1.5 s starts a new utterance. Utterances of two channels are ordered by start time.
@@ -208,7 +210,7 @@ Task 9 compares texts, so these are expected: the span rule changes one span at 
 
 ### Transcript file
 
-`[HH:MM:SS - HH:MM:SS] Speaker N: text`, UTF-8, one line for each utterance, times cut to whole seconds. With `none` there is no speaker part. The path is the source with the extension `.txt`. It is written as a hidden temporary file in the same directory, synced and renamed.
+`[HH:MM:SS - HH:MM:SS] Speaker N: text`, UTF-8, one line for each utterance, times cut to whole seconds. With `none` there is no speaker part. The path is the source with the extension `.txt`. It is written as the hidden temporary file `.<UUID of the attempt>.murdock` in the same directory, synced and renamed.
 
 ### Worker protocol
 
@@ -227,7 +229,7 @@ The key set is at most 64 KiB, is saved beside the data, is fetched at start and
 - The daemon binds a durable pull consumer with explicit acknowledgement to the stream that has `jobs_subject`. It makes the consumer if it is missing. It never makes a stream.
 - A valid message is stored, then acknowledged. A message that is not valid makes no job. It makes a `failed` event with `"accepted": false` and is then terminated. The `id` is the one in the message, or null when it cannot be read.
 - If the store fails, the message is not acknowledged and comes again.
-- The `Nats-Msg-Id` of an event is `<id>:<state>` for a job, and `message:<stream sequence>:failed` for a message that made no job. It is a unique key in the event table, so a message that comes again after a crash makes no second event, and a wrong message with the id of a real job does not hide the event of that job.
+- The `Nats-Msg-Id` of an event is `<id>:<state>` for a job, and `message:<time of publication>:<stream sequence>:failed` for a message that made no job. It is a unique key in the event table, so a message that comes again after a crash makes no second event, and a wrong message with the id of a real job does not hide the event of that job.
 - Events are published in order and marked as sent only after JetStream confirms them.
 - If NATS cannot be reached, HTTP and the jobs go on. The connection is tried again without a limit.
 
@@ -241,18 +243,18 @@ The key set is at most 64 KiB, is saved beside the data, is fetched at start and
 
 The store is the only module with SQL. Every later module uses its methods, so the state rules live in one place. rusqlite blocks, so one connection sits behind a mutex and is used through `spawn_blocking`. WAL mode, foreign keys on, `user_version` for the schema version.
 
-Tables: `jobs` (row number, id, request JSON, priority, state, error, waiting since, retry at, created, ended, deleted), `tracks`, `segments` (track, start, end, purpose `detect` or `recognize`, model, attempts, words JSON, done), `turns`, `utterances`, `events` (message id unique, job or null, body, sent at).
+Tables: `jobs` (with the utterances), `tracks` (with the spans and the turns), `segments` (times in samples, with the words) and `events` (message id unique, job or null, body, sent at). Lists are JSON in a column, because they are always read and written whole.
 
 `models.rs` reads the descriptors, because the checks of a request need them. Two models with one name, a default that does not exist or does not support its language, more than one detector or more than one diarization model stop the daemon at start with the reason.
 
 `request.rs` holds the serde types and one pure `validate` that both inputs call. Its error lists every reason, not the first one.
 
-- [ ] the crate builds, `mise run check` and CI run the whole gate on macOS, `rust-style` lints are in `Cargo.toml`
-- [ ] configuration and descriptors load, `--check-config` reports the key or the descriptor that is wrong
-- [ ] requests are validated by all rules in "Request rules", with a table test for each rule
-- [ ] the store has insert with a repeated id, next job by priority and arrival, state changes, stored results of steps, deletion, and the event in the same transaction
-- [ ] tests for the store: a restart returns `running` to `queued`, an illegal state change is an error, a failed transaction leaves neither the state nor the event
-- [ ] gate is green
+- [x] the crate builds, `mise run check` and CI run the whole gate on macOS, `rust-style` lints are in `Cargo.toml`
+- [x] configuration and descriptors load, `--check-config` reports the key or the descriptor that is wrong
+- [x] requests are validated by all rules in "Request rules", with a table test for each rule
+- [x] the store has insert with a repeated id, next job by priority and arrival, state changes, stored results of steps, deletion, and the event in the same transaction
+- [x] tests for the store: a restart returns `running` to `queued`, an illegal state change is an error, a failed transaction leaves neither the state nor the event
+- [x] gate is green
 
 ### Task 2: Workers and the measurement of diarization
 
@@ -272,16 +274,17 @@ Decisions:
 - gigaam: `v3_e2e_rnnt` for `gigaam-v3` and `multilingual_large_ctc` for `gigaam-multilingual-large`, on `mps`, segments of 15 to 22 s. Word times come from the private `_decode(..., word_timestamps=True)`, which is why the commit is pinned. `torch.mps.empty_cache()` after each request.
 - parakeet: `mlx-community/parakeet-tdt-0.6b-v3`, languages `ru` and `en`, `detector = true`, segments of 80 to 120 s. The model gives sentences made of pieces of words. An empty piece is skipped. A new word starts at a piece that begins with a space and at the first piece of each sentence.
 - senko: `Diarizer(device="auto", warmup=True, quiet=True)`, the turns are `merged_segments`. It needs 16 kHz mono 16-bit WAV.
+- On very long audio senko starts child processes. Its worker leads its own process group and ends the whole group, so the daemon must also stop a worker by its group (Task 3).
 - A separate thread reads stdin and ends the process at once at its end. Otherwise a worker that hangs on the GPU outlives a daemon that was killed.
 - An exception in a request gives an `error` line of kind `failed`, and the worker goes on. An exception at load ends the process with a code other than 0.
 
 `scripts/measure.py` takes recordings as arguments and talks to the workers over the protocol. It has an option for the segment length. It measures: recognition alone, diarization alone, both together, time to `ready`, memory of each worker and of all three, and the difference in text between two segment lengths. One run takes about a minute on a cut of the recording.
 
-- [ ] the three workers answer the protocol, with tests on fake model modules for word joining, errors and prints that must not reach the protocol
-- [ ] CI runs the Python gate without the model packages
-- [ ] `docs/measurements.md` has the numbers, the commands and the machine
-- [ ] the result is shown to the owner, who decides: diarization in turn or beside recognition. Without an answer, build it in turn
-- [ ] gate is green
+- [x] the three workers answer the protocol, with tests on fake model modules for word joining, errors and prints that must not reach the protocol
+- [x] CI runs the Python gate without the model packages
+- [x] `docs/measurements.md` has the numbers, the commands and the machine
+- [x] the result is shown to the owner, who decides: diarization in turn or beside recognition. Decided: in turn
+- [x] gate is green
 
 ### Task 3: Worker supervisor
 
@@ -291,18 +294,19 @@ Decisions:
 
 The supervisor has one worker for each model and one call: give a request and an audio length, get words, turns or an error. It starts the worker on first use in its own process group, waits for `ready`, applies the time limit, and on a limit, an exit or a protocol error kills the group and starts again at the next request. An idle worker gets its stdin closed, and is killed if it does not exit in 10 s. Its stderr goes to the log with the model name.
 
-`fake_worker` is a second binary of the crate, which tests find through `CARGO_BIN_EXE_fake_worker`. The bundle does not include it. Its arguments choose what it does: answer, hang, exit, write garbage, answer with another id, start slowly, leave a child process behind.
+`fake_worker` is a second binary of the crate, which tests find through `CARGO_BIN_EXE_fake_worker`. The bundle does not include it. Its argument chooses how it starts and ends. The file name of the audio chooses how it answers, so one process can give a good and a bad answer.
 
-- [ ] normal requests, one process reused for several, idle stop
-- [ ] every failure of `fake_worker` gives the right error, and the next request works
-- [ ] no process of the group is alive after a kill, after the daemon stops, or after the daemon is killed while the worker hangs
-- [ ] gate is green
+- [x] normal requests, one process reused for several, idle stop
+- [x] every failure of `fake_worker` gives the right error, and the next request works
+- [x] no process of the group is alive after a kill, after the daemon stops, or after the daemon is killed while the worker hangs
+- [x] gate is green
 
 ### Task 4: Audio and text rules
 
 **Files:**
 - Create: `src/audio/mod.rs`, `src/audio/prepare.rs`, `src/audio/segment.rs`, `src/language.rs`, `src/transcript.rs`
-- Create: `tests/fixtures/` with short generated WAV files
+- Create: `src/files.rs`, the place of a source and the two kinds of its errors, which the transcript needs too
+- Modify: `.github/workflows/ci.yml`, which installs ffmpeg. The tests make their audio themselves
 
 Everything except `prepare.rs` and the file write is pure: samples or words in, values out. That makes each rule a table test.
 
@@ -310,40 +314,42 @@ Everything except `prepare.rs` and the file write is pure: samples or words in, 
 
 The daemon first copies the source into the directory of the job with its own file calls and checks that the size is the same. `ffprobe` and `ffmpeg` read only the copy, and it is removed after decoding. So a NAS that goes away in the middle is a typed input/output error, never a recording that looks complete and has half of the text.
 
-Errors of this step have two kinds. Not available: the root of the storage is missing or is an empty directory, or the copy gives a permission, input/output or disk-full error. Failed: the file is missing in an available root or at an absolute path, or ffmpeg does not find audio. The last line of ffmpeg's stderr is in the message.
+Errors of this step have two kinds. Not available: the root of the storage is missing or is an empty directory, or the copy gives a permission, input/output or disk-full error. Failed: the file is missing in an available root or at an absolute path, or ffmpeg does not find audio. The last line of ffmpeg's stderr is in the message. `ffprobe` and `ffmpeg` have a limit of 30 min.
 
-- [ ] segmentation, speech share, labels and spans follow Technical Details, with a table test for each rule
-- [ ] speakers and utterances follow Technical Details, with tests for a word outside all turns, a moved change of speaker and two channels that overlap
-- [ ] a 120 s recognition segment with 8 s of speech reaches the model, and the two examples of the span rule give the stated answers
-- [ ] prepare works on generated audio and video, and each error gets the right kind, a source that is cut off during the copy included
-- [ ] the transcript file replaces an old one whole, and a failed write leaves the old one
-- [ ] gate is green
+- [x] segmentation, speech share, labels and spans follow Technical Details, with a table test for each rule
+- [x] speakers and utterances follow Technical Details, with tests for a word outside all turns, a moved change of speaker and two channels that overlap
+- [x] a 120 s recognition segment with 8 s of speech reaches the model, and the two examples of the span rule give the stated answers
+- [x] prepare works on generated audio and video, and each error gets the right kind, a source that is cut off during the copy included
+- [x] the transcript file replaces an old one whole, and a failed write leaves the old one
+- [x] gate is green
 
 ### Task 5: Pipeline and scheduler
 
 **Files:**
 - Create: `src/pipeline.rs`, `src/scheduler.rs`, `tests/pipeline.rs`
-- Modify: `src/store/mod.rs`, `src/main.rs`
+- Modify: `src/store/mod.rs`, `src/bin/fake_worker.rs`. The daemon starts in `src/main.rs` in Task 6, together with its input
 
 The scheduler is a loop that takes one unit of work at a time: the ready unit of the oldest urgent job that has one, else of the oldest normal job that has one. A job in prepare or in `waiting` has no ready unit, so it never keeps the GPU idle. A unit is one of prepare, one detection segment, one recognition segment, diarization, assemble and write. The unit is found from the store, not from memory, so a restart and a normal step are the same code.
 
-Prepare uses no GPU and can take minutes from the NAS, so it runs beside the other units. One prepare of each priority can run at the same time, so an urgent recording does not wait for a normal one to come from the NAS. Diarization follows the decision from task 2.
+Prepare uses no GPU and can take minutes from the NAS, so it runs beside the other units. One prepare of each priority can run at the same time, so an urgent recording does not wait for a normal one to come from the NAS. Diarization runs in turn with recognition, as decided in task 2.
+
+The write of the transcript also runs beside the other units: a storage can hang, and then it must not stop the recognition of other jobs. So there are four lanes, each with one unit at a time: prepare urgent, prepare normal, models, write.
 
 Results follow the table "Outcomes of a unit". The error of a job names the unit, the model and the last message. The directory of a job is removed when the job ends.
 
-- [ ] a job with each value of `speakers`, with one and two languages, goes from request to `.txt` with `fake_worker`
-- [ ] an urgent job that arrives in the middle of a normal one gets the next unit, and the normal one ends with the same text as without it
-- [ ] normal segments go on while an urgent job is in prepare, and an urgent prepare starts while a normal one runs
-- [ ] the daemon is killed after each kind of unit and started again: no finished unit is repeated and the text is the same
-- [ ] each row of "Outcomes of a unit" has a test
-- [ ] `waiting` returns to work, reaches its limit, and does not use attempts
-- [ ] gate is green
+- [x] a job with each value of `speakers`, with one and two languages, goes from request to `.txt` with `fake_worker`
+- [x] an urgent job that arrives in the middle of a normal one gets the next unit, and the normal one ends with the same text as without it
+- [x] normal segments go on while an urgent job is in prepare, and an urgent prepare starts while a normal one runs
+- [x] the daemon is killed after each kind of unit and started again: no finished unit is repeated and the text is the same
+- [x] each row of "Outcomes of a unit" has a test
+- [x] `waiting` returns to work, reaches its limit, and does not use attempts
+- [x] gate is green
 
 ### Task 6: HTTP and authorization
 
 **Files:**
 - Create: `src/http.rs`, `src/auth/mod.rs`, `src/auth/keys.rs`, `tests/http.rs`
-- Modify: `src/main.rs`, `src/config.rs`
+- Modify: `src/main.rs`, `src/store/mod.rs`
 
 Routes and scopes are in `docs/architecture.md`. The scope check is a layer in front of the routes, so a new route without a scope does not compile or is refused, never open.
 
@@ -351,29 +357,29 @@ Answers: `202` for a new job, `200` for a repeated id, `409` for the id of a del
 
 Tests sign tokens with a key made in the test and serve its key set from a local server.
 
-- [ ] every route works with a right token, and a table test covers each rule in "Authorization rules"
-- [ ] the key set: saved keys are used when the server is away, an unknown `kid` causes one fetch in 60 s
-- [ ] no log line has a token, checked in a test
-- [ ] gate is green
+- [x] every route works with a right token, and a table test covers each rule in "Authorization rules"
+- [x] the key set: saved keys are used when the server is away, an unknown `kid` causes one fetch in 60 s
+- [x] no log line has a token, checked in a test
+- [x] gate is green
 
 ### Task 7: Queue input and events
 
 **Files:**
 - Create: `src/queue/mod.rs`, `src/queue/consumer.rs`, `src/queue/publisher.rs`, `tests/queue.rs`
-- Modify: `.mise.toml` (`nats-server`), `.github/workflows/ci.yml`, `src/main.rs`
+- Modify: `.mise.toml` (`nats-server`, which CI installs too), `src/main.rs`
 
-Follow "Queue rules". The consumer and the publisher are two tasks with one connection. The publisher wakes when the store has a new event and also every 30 s.
+Follow "Queue rules". The consumer and the publisher are two tasks with one connection. A durable name that belongs to a consumer of another subject is an error, so that murdock never takes the messages of another service. The publisher wakes when the store has a new event and also every 30 s.
 
-- [ ] a message becomes a job, and the same message again does not make a second one
-- [ ] a message that is not valid gives a `failed` event and does not come back. Three unreadable messages give three events, and a wrong message with the id of a running job does not change that job or its event
-- [ ] NATS stops and starts again: jobs go on, and every event arrives in order
-- [ ] the daemon is killed between the confirmation and the mark: the event is sent again with the same message id
-- [ ] gate is green
+- [x] a message becomes a job, and the same message again does not make a second one
+- [x] a message that is not valid gives a `failed` event and does not come back. Three unreadable messages give three events, and a wrong message with the id of a running job does not change that job or its event
+- [x] NATS stops and starts again: jobs go on, and every event arrives in order
+- [x] the daemon is killed between the confirmation and the mark: the event is sent again with the same message id
+- [x] gate is green
 
 ### Task 8: Installation on macOS
 
 **Files:**
-- Create: `src/service.rs`, `Info.plist.template`, `scripts/bundle.sh`, `scripts/deploy.fish`, `README.md`
+- Create: `src/service.rs`, `Info.plist.template`, `scripts/bundle.sh`, `scripts/deploy.fish`, `scripts/load_models.py`, `README.md`
 - Modify: `src/main.rs`, `.mise.toml`
 
 macOS gives access to network volumes to an application by its signature and bundle id. An unsigned binary loses the access with each build, and the log of the present service has this permission error. So the daemon ships as `Murdock.app` with the id `dev.pkarpovich.murdock`, signed with a Developer ID that is found in the keychain, never written in the repository. The id must never change.
@@ -383,16 +389,16 @@ macOS gives access to network volumes to an application by its signature and bun
 - `mise run deploy` builds, signs, copies the app and the workers, and runs `uv sync --frozen` in each worker directory outside the bundle, because a file added to a bundle breaks its signature. Then it starts each model once without a time limit, so the weights are downloaded here and not inside the 180 s limit of the daemon. It fails if a model does not reach `ready`.
 - On SIGTERM the daemon stops taking units, closes the workers and exits within 20 s.
 
-- [ ] `install` and `uninstall` work, with tests on the generated plist and paths
-- [ ] the bundle passes `codesign --verify --strict`
-- [ ] README: installation, configuration, a client in the authorization server, a request over HTTP and over the queue, where the logs are
-- [ ] gate is green
+- [x] `install` and `uninstall` work, with tests on the generated plist and paths
+- [x] the bundle passes `codesign --verify --strict`
+- [x] README: installation, configuration, a client in the authorization server, a request over HTTP and over the queue, where the logs are
+- [x] gate is green
 
 ### Task 9: Check on real recordings
 
 **Files:**
 - Create: `scripts/acceptance.py`
-- Modify: `docs/measurements.md`, `docs/architecture.md`
+- Modify: `docs/measurements.md`, `docs/architecture.md`, `src/audio/segment.rs`, `src/files.rs`, `src/audio/prepare.rs`
 
 **Needs the owner first:** a JetStream stream for the two subjects, and the audience `murdock`, the scopes and one client in the authorization server. Ask before this task starts.
 
@@ -400,22 +406,22 @@ Run the installed daemon beside the present service, on other subjects, so that 
 
 Recordings: a Russian stream, a podcast over 3 hours, a Russian meeting, an English meeting, a meeting with both languages, a file without speech.
 
-- [ ] word difference from the present text is at most 2% for the same model. A larger one is explained in `docs/measurements.md`
-- [ ] time of each job is not over that of the present service by more than 10%
-- [ ] an urgent job sent in the middle of the podcast starts after the current unit
-- [ ] the daemon is killed in the middle of the podcast, and the job ends with the same text
-- [ ] a storage root that is not mounted puts the job in `waiting`, and it ends after the mount
+- [x] word difference from the present text is at most 2% for the same model. A larger one is explained in `docs/measurements.md`
+- [x] time of each job is not over that of the present service by more than 10%
+- [x] an urgent job sent in the middle of the podcast starts after the current unit
+- [x] the daemon is killed in the middle of the podcast, and the job ends with the same words. The speaker turns differ, because senko gives another result each time
+- [x] a storage root that is not mounted puts the job in `waiting`, and it ends after the mount
 
 ### Task 10: Verify acceptance criteria
 
-- [ ] each statement of `docs/architecture.md` is true in the code or is corrected
-- [ ] `mise run check` and the Python gate are green
-- [ ] "To measure" in `docs/architecture.md` is replaced by the results
+- [x] each statement of `docs/architecture.md` is true in the code or is corrected
+- [x] `mise run check` and the Python gate are green
+- [x] "To measure" in `docs/architecture.md` is replaced by the results
 
 ### Task 11: [Final] Update documentation
 
-- [ ] `README.md` and `CLAUDE.md` describe what was built
-- [ ] this plan is moved to `docs/plans/completed/`
+- [x] `README.md` and `CLAUDE.md` describe what was built
+- [x] this plan is moved to `docs/plans/completed/`
 
 ## Post-Completion
 

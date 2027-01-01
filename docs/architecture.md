@@ -2,7 +2,7 @@
 
 murdock is a macOS daemon that turns speech into text. A caller sends a recording, and murdock does the work and keeps the result.
 
-Status: draft. No code exists yet. Section "To measure" lists the assumptions that are not confirmed.
+The first version is built and checked on real recordings. The numbers are in `docs/measurements.md`.
 
 ## Scope
 
@@ -95,6 +95,8 @@ A request comes over HTTP or from a NATS JetStream subject. Both use the same JS
 | | HTTP | Queue |
 |---|---|---|
 | Accepted | `202` and the job id | The message is acknowledged as soon as the job is in SQLite |
+| The id is known | `200` and the state of that job | The message is acknowledged |
+| The id is of a deleted job | `409` | A `failed` event, as below |
 | Not valid | `422` with the reason | A `failed` event with the reason, and the message is not delivered again |
 
 The consumer does not wait for the job to end. murdock thus knows all the jobs and can put an urgent one first.
@@ -105,7 +107,7 @@ The consumer does not wait for the job to end. murdock thus knows all the jobs a
 |---|---|---|
 | `POST /v1/jobs` | `murdock:write` | Accepts a request |
 | `GET /v1/jobs/{id}` | `murdock:read` | State, progress in segments, models in use, error, metadata |
-| `GET /v1/jobs/{id}/result` | `murdock:read` | The utterances: speaker, start, end, text and words with their times |
+| `GET /v1/jobs/{id}/result` | `murdock:read` | The utterances: speaker, start, end, text and words with their times. `409` if the job is not `done` |
 | `DELETE /v1/jobs/{id}` | `murdock:write` | Cancels the job if it has not ended and marks it as deleted |
 
 ### Authorization
@@ -134,21 +136,20 @@ stateDiagram-v2
     queued --> running
     running --> waiting: source or service not available
     waiting --> queued: retry time
-    waiting --> failed: waiting limit reached
     running --> queued: daemon restarted
     running --> done
-    running --> failed
+    running --> failed: fault of the job or waiting limit reached
     queued --> cancelled
     waiting --> cancelled
     running --> cancelled
 ```
 
-`waiting` keeps a fault of the environment apart from a fault of the job. A storage root that is not mounted, a permission error on it or a model service that does not answer puts the job in `waiting`. This state has a time limit and an increasing interval between checks. It does not use the attempts of the job. A file that does not exist in an available root fails at once.
+`waiting` keeps a fault of the environment apart from a fault of the job. A storage root that is not mounted, a permission error on it or a model service that does not answer puts the job in `waiting`. This state has a time limit and an increasing interval between checks. The limit is checked after an attempt, so a job that waited while the Mac was off gets one more. It does not use the attempts of the job. A storage that gives no answer in 30 s is not available, also in the middle of a copy or a write. A file that does not exist in an available root fails at once.
 
 ## Pipeline
 
 1. **Prepare.** ffmpeg decodes the source into 16 kHz mono WAV, one file for each track. From this point the job does not read the source again.
-2. **Segment.** The daemon cuts each track at silences. The preferred length comes from the descriptor of the model. Parts with almost no speech are marked and not sent to a model.
+2. **Segment.** The daemon cuts each track at the start of a silence, or inside a silence if none starts in time. Only a part without a silence is cut in the sound. The preferred length comes from the descriptor of the model. Parts with almost no speech are marked and not sent to a model.
 3. **Detect the language.** This step runs only when the languages of the request need different models. See "Language detection".
 4. **Recognize.** Each segment goes to the model for its language. Its words are stored as soon as they arrive.
 5. **Separate speakers.** With `voice`, a diarization model processes the whole track. With `channel`, the track number is the speaker.
@@ -197,7 +198,7 @@ To add a model, write a worker and a descriptor. The daemon does not change.
 A worker is a process with its own environment, so the dependencies of two models cannot conflict. The daemon writes one JSON object per line to stdin and reads one per line from stdout. stderr is for logs.
 
 ```
-worker -> {"type": "ready", "protocol": 1, "model": "gigaam-v3"}
+worker -> {"type": "ready", "protocol": 1}
 daemon -> {"type": "recognize", "id": "42", "audio": "/…/seg-0042.wav", "language": "ru"}
 worker -> {"type": "words", "id": "42", "words": [{"text": "привет", "start": 0.31, "end": 0.72}]}
 daemon -> {"type": "diarize", "id": "43", "audio": "/…/track-1.wav"}
@@ -221,7 +222,7 @@ worker -> {"type": "error", "id": "42", "kind": "unavailable", "message": "…"}
 
 There are two queues, `urgent` and `normal`, each in order of arrival. One segment is recognized at a time. Before each segment the scheduler looks at the urgent queue first. An urgent job waits for the current segment, not for the current job.
 
-Diarization needs the whole track and cannot be divided. Whether it runs beside recognition or in turn with it is open, see "To measure".
+Diarization needs the whole track and cannot be divided. It runs in turn with recognition: it takes 5 to 8 s for an hour of audio, and beside it the Russian models lose 27 to 38% of their speed. An urgent job waits at most for one diarization in work. The numbers are in `docs/measurements.md`.
 
 ## Storage
 
@@ -246,7 +247,10 @@ Locations follow macOS practice: `~/.config/murdock/config.toml` for settings, `
 ```
 src/        the daemon
 workers/    one directory for each worker: program, environment, descriptors
-docs/       this document
+packaging/  the Homebrew cask
+scripts/    installation, measurements and the comparison with another transcript
+tests/      tests of the whole daemon with a worker that has no model
+docs/       this document, the measurements and the plans
 ```
 
 ## Decisions
@@ -264,9 +268,11 @@ docs/       this document
 | Records are marked as deleted | Records are removed | A deleted job can still be examined |
 | SQLite | An external queue | One machine and one process, nothing more to operate |
 
-## To measure
+## Measured assumptions
 
-- How much recognition and diarization slow each other down when they run together, and how long an urgent job waits when they run in turn. In the log of the present service diarization takes 1.9 minutes in the median, 7.7 minutes at the 90th percentile and 34.8 minutes at most.
-- How segment length changes quality for each model. Short segments make urgent jobs start sooner but give the model less context.
-- How much memory the loaded models use together. This sets the idle period.
-- How long each model takes to load. This is the delay of the first urgent job.
+The numbers are in `docs/measurements.md`.
+
+- Diarization runs in turn with recognition. It takes 5 to 8 s for an hour of audio, and beside it the Russian models are much slower.
+- Short segments give the models less context, and a small move of a cut changes some words. So the length of a segment stays near the limit of the model, which is at most 22 s for the Russian models. An urgent job waits for one or two seconds of recognition.
+- All models together use about 15 GB. A model that has no work for 10 minutes is stopped.
+- A model is ready in 3 to 11 s. This is the delay of the first job after an idle period.

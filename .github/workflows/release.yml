@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag is the version of the crate
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "the tag is $GITHUB_REF_NAME, and Cargo.toml has $version" >&2
+            exit 1
+          fi
+
+      - uses: jdx/mise-action@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install ffmpeg
+      - run: mise run check
+
+      - uses: apple-actions/import-codesign-certs@v7
+        with:
+          p12-file-base64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          p12-password: ${{ secrets.MACOS_CERT_PASSWORD }}
+
+      - run: mise exec -- scripts/bundle.sh
+
+      - name: Notarize
+        env:
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.ASC_KEY_CONTENT }}
+        run: |
+          app=target/bundle/Murdock.app
+          key="$RUNNER_TEMP/key.p8"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$KEY_P8" > "$key"
+          credentials=(--key "$key" --key-id "$KEY_ID" --issuer "$ISSUER_ID")
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          result=$(xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" "${credentials[@]}" \
+            --wait --timeout 30m --output-format json)
+          echo "$result"
+          if [ "$(jq -r .status <<<"$result")" != Accepted ]; then
+            xcrun notarytool log "$(jq -r .id <<<"$result")" "${credentials[@]}" >&2
+            exit 1
+          fi
+          xcrun stapler staple "$app"
+          verdict=$(spctl --assess --type exec --verbose=2 "$app" 2>&1)
+          echo "$verdict"
+          grep -q "Notarized Developer ID" <<<"$verdict"
+
+      - name: Package
+        run: |
+          mkdir dist
+          ditto -c -k --keepParent target/bundle/Murdock.app "dist/Murdock-arm64-${GITHUB_REF_NAME#v}.zip"
+          cd dist && shasum -a 256 -- *.zip | tee checksums.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      # The release is there already when its notes were written by hand.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+
+  cask:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - uses: actions/checkout@v7
+        with:
+          repository: pkarpovich/homebrew-apps
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Publish the cask
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sha=$(cut -d' ' -f1 dist/checksums.txt)
+          sed "s/__VERSION__/$version/; s/__SHA256__/$sha/" packaging/murdock.rb > tap/Casks/murdock.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/murdock.rb
+          git diff --cached --quiet && exit 0
+          git commit -m "murdock $version"
+          git push

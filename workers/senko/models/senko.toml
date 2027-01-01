@@ -1,0 +1,3 @@
+name = "senko"
+task = "diarize"
+command = [".venv/bin/python", "worker.py"]

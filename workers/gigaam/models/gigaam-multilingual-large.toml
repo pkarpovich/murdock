@@ -1,0 +1,6 @@
+name = "gigaam-multilingual-large"
+task = "recognize"
+languages = ["ru"]
+segment_seconds = 22
+min_segment_seconds = 15
+command = [".venv/bin/python", "worker.py", "--model", "multilingual_large_ctc"]

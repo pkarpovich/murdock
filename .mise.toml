@@ -1,0 +1,42 @@
+[tools]
+nats-server = "2.15"
+ruff = "0.17"
+ty = "1.5"
+uv = "0.14"
+# The last one: its directory is ~/.cargo/bin, which can hold other versions of the tools above.
+rust = { version = "1.101", components = "rustfmt,clippy" }
+
+[tasks.build]
+run = "cargo build"
+
+[tasks.deploy]
+run = "scripts/deploy.fish"
+
+[tasks.fmt]
+run = ["cargo fmt --all", "ruff format workers scripts", "ruff check --fix workers scripts"]
+
+[tasks.check-rust]
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --all-targets --all-features --locked -- -D warnings",
+  "cargo test --locked",
+]
+
+[tasks.check-style]
+run = ["ruff format --check workers scripts", "ruff check --no-cache workers scripts"]
+
+[tasks.check-worker]
+usage = 'arg "<name>"'
+run = '''
+cd "workers/$usage_name"
+uv run --frozen --isolated --only-group dev sh -c 'pytest -q && ty check --python "$VIRTUAL_ENV" worker.py tests'
+'''
+
+[tasks.check]
+depends = [
+  "check-rust",
+  "check-style",
+  "check-worker gigaam",
+  "check-worker parakeet",
+  "check-worker senko",
+]
