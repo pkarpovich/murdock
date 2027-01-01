@@ -1,6 +1,7 @@
 //! A worker for the tests. Its argument says how it starts and ends. The file name of the audio
 //! says how it answers.
 
+use std::fs::OpenOptions;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -24,6 +25,7 @@ fn main() -> anyhow::Result<()> {
         }
         "old" => return send(&json!({"type": "ready", "protocol": 0})).map(|()| hang()),
         "supervise" => return supervise(),
+        "listen" => return listen(),
         other => bail!("unknown mode `{other}`"),
     }
     let (sender, requests) = mpsc::channel();
@@ -95,6 +97,88 @@ fn print(line: &str) -> anyhow::Result<()> {
 
 fn hang() {
     std::thread::sleep(Duration::from_mins(5));
+}
+
+/// Hears a word in each sound of a WAV file, Russian in a quiet one and English in a loud one.
+/// The directory in the second argument has the log of the requests. It can hold a file `hold`,
+/// which stops the answers, and a file `faults` with the kinds of the next answers.
+fn listen() -> anyhow::Result<()> {
+    let dir = PathBuf::from(
+        std::env::args_os()
+            .nth(2)
+            .context("a directory is required")?,
+    );
+    send(&json!({"type": "ready", "protocol": 1}))?;
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line?)?;
+        let audio = Path::new(request["audio"].as_str().context("no audio")?);
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("log"))?;
+        writeln!(log, "{} {}", audio.display(), request["language"])?;
+        while dir.join("hold").exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let id = &request["id"];
+        let faults = std::fs::read_to_string(dir.join("faults")).unwrap_or_default();
+        if let Some((fault, rest)) = faults.split_once(' ') {
+            std::fs::write(dir.join("faults"), rest)?;
+            if fault == "exit" {
+                std::process::exit(4);
+            }
+            send(&json!({"type": "error", "id": id, "kind": fault, "message": "a reason"}))?;
+            continue;
+        }
+        let mut words = Vec::new();
+        let mut turns = Vec::new();
+        for Sound { peak, start, end } in sounds(audio)? {
+            let (text, speaker) = if peak < 5000 {
+                ("превосходительство", "first")
+            } else {
+                ("internationalization", "second")
+            };
+            words.push(json!({"text": text, "start": start, "end": end}));
+            turns.push(json!({"speaker": speaker, "start": start, "end": end}));
+        }
+        if request["type"] == "diarize" {
+            send(&json!({"type": "turns", "id": id, "turns": turns}))?;
+        } else {
+            send(&json!({"type": "words", "id": id, "words": words}))?;
+        }
+    }
+    Ok(())
+}
+
+struct Sound {
+    peak: u16,
+    start: f64,
+    end: f64,
+}
+
+/// A silence of 0.1 s ends a sound.
+fn sounds(audio: &Path) -> anyhow::Result<Vec<Sound>> {
+    let mut sounds: Vec<Sound> = Vec::new();
+    let samples = hound::WavReader::open(audio)?.into_samples::<i16>();
+    for (number, sample) in (0_u32..).zip(samples) {
+        let peak = sample?.unsigned_abs();
+        let time = f64::from(number) / 16_000.0;
+        if peak < 1000 {
+            continue;
+        }
+        match sounds.last_mut() {
+            Some(sound) if time - sound.end < 0.1 => {
+                sound.end = time;
+                sound.peak = sound.peak.max(peak);
+            }
+            Some(_) | None => sounds.push(Sound {
+                peak,
+                start: time,
+                end: time,
+            }),
+        }
+    }
+    Ok(sounds)
 }
 
 /// Acts as a daemon that waits for a worker that hangs.

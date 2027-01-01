@@ -326,21 +326,23 @@ Errors of this step have two kinds. Not available: the root of the storage is mi
 
 **Files:**
 - Create: `src/pipeline.rs`, `src/scheduler.rs`, `tests/pipeline.rs`
-- Modify: `src/store/mod.rs`, `src/main.rs`
+- Modify: `src/store/mod.rs`, `src/bin/fake_worker.rs`. The daemon starts in `src/main.rs` in Task 6, together with its input
 
 The scheduler is a loop that takes one unit of work at a time: the ready unit of the oldest urgent job that has one, else of the oldest normal job that has one. A job in prepare or in `waiting` has no ready unit, so it never keeps the GPU idle. A unit is one of prepare, one detection segment, one recognition segment, diarization, assemble and write. The unit is found from the store, not from memory, so a restart and a normal step are the same code.
 
-Prepare uses no GPU and can take minutes from the NAS, so it runs beside the other units. One prepare of each priority can run at the same time, so an urgent recording does not wait for a normal one to come from the NAS. Diarization follows the decision from task 2.
+Prepare uses no GPU and can take minutes from the NAS, so it runs beside the other units. One prepare of each priority can run at the same time, so an urgent recording does not wait for a normal one to come from the NAS. Diarization runs in turn with recognition, as decided in task 2.
+
+The write of the transcript also runs beside the other units: a storage can hang, and then it must not stop the recognition of other jobs. So there are four lanes, each with one unit at a time: prepare urgent, prepare normal, models, write.
 
 Results follow the table "Outcomes of a unit". The error of a job names the unit, the model and the last message. The directory of a job is removed when the job ends.
 
-- [ ] a job with each value of `speakers`, with one and two languages, goes from request to `.txt` with `fake_worker`
-- [ ] an urgent job that arrives in the middle of a normal one gets the next unit, and the normal one ends with the same text as without it
-- [ ] normal segments go on while an urgent job is in prepare, and an urgent prepare starts while a normal one runs
-- [ ] the daemon is killed after each kind of unit and started again: no finished unit is repeated and the text is the same
-- [ ] each row of "Outcomes of a unit" has a test
-- [ ] `waiting` returns to work, reaches its limit, and does not use attempts
-- [ ] gate is green
+- [x] a job with each value of `speakers`, with one and two languages, goes from request to `.txt` with `fake_worker`
+- [x] an urgent job that arrives in the middle of a normal one gets the next unit, and the normal one ends with the same text as without it
+- [x] normal segments go on while an urgent job is in prepare, and an urgent prepare starts while a normal one runs
+- [x] the daemon is killed after each kind of unit and started again: no finished unit is repeated and the text is the same
+- [x] each row of "Outcomes of a unit" has a test
+- [x] `waiting` returns to work, reaches its limit, and does not use attempts
+- [x] gate is green
 
 ### Task 6: HTTP and authorization
 

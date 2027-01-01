@@ -359,6 +359,20 @@ impl Db {
         Ok(jobs)
     }
 
+    /// # Errors
+    /// When the job does not exist or the database fails.
+    pub fn has_ended(&self, job: JobRow) -> Result<bool, StoreError> {
+        let ended = self
+            .connection
+            .query_row(
+                "SELECT ended_at IS NOT NULL FROM jobs WHERE row = ?1",
+                [job.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        ended.ok_or(StoreError::NoJob(job))
+    }
+
     /// Moves a job from `queued` to `running`. A running job stays as it is.
     ///
     /// # Errors
@@ -545,33 +559,30 @@ impl Db {
             "SELECT row, purpose, model, language, first_sample, end_sample, words
              FROM segments WHERE track = ?1 ORDER BY purpose, first_sample",
         )?;
-        let rows = statement.query_map([track.0], |row| {
-            let purpose = match row.get::<_, String>(1)?.as_str() {
-                "detect" => Purpose::Detect,
-                _ => Purpose::Recognize,
-            };
-            let language = match row.get::<_, Option<String>>(3)? {
-                Some(code) => match Language::try_from(code) {
-                    Ok(language) => Some(language),
-                    Err(_) => return Err(rusqlite::Error::InvalidQuery),
-                },
-                None => None,
-            };
-            Ok(Segment {
-                row: SegmentRow(row.get(0)?),
-                purpose,
-                model: ModelName::new(&row.get::<_, String>(2)?),
-                language,
-                start: row.get::<_, i64>(4)?.cast_unsigned(),
-                end: row.get::<_, i64>(5)?.cast_unsigned(),
-                words: optional_json(row, 6)?,
-            })
-        })?;
+        let rows = statement.query_map([track.0], read_segment)?;
         let mut segments = Vec::new();
         for segment in rows {
             segments.push(segment?);
         }
         Ok(segments)
+    }
+
+    /// The first segment of a job that has no words yet.
+    ///
+    /// # Errors
+    /// When the database fails.
+    pub fn next_segment(&self, job: JobRow) -> Result<Option<(TrackRow, Segment)>, StoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT segments.row, purpose, model, language, first_sample, end_sample, words, track
+             FROM segments JOIN tracks ON tracks.row = track
+             WHERE job = ?1 AND words IS NULL ORDER BY number, purpose, first_sample LIMIT 1",
+        )?;
+        let found = statement
+            .query_row([job.0], |row| {
+                Ok((TrackRow(row.get(7)?), read_segment(row)?))
+            })
+            .optional()?;
+        Ok(found)
     }
 
     /// Stores the words of a segment. Their times are from the start of the track.
@@ -749,6 +760,16 @@ pub struct Problem<'a> {
     pub now: Timestamp,
 }
 
+impl<'a> Problem<'a> {
+    #[must_use]
+    pub fn now(error: &'a str) -> Self {
+        Self {
+            error,
+            now: Timestamp::now(),
+        }
+    }
+}
+
 /// A message from the queue that made no job.
 #[derive(Debug, Clone, Copy)]
 pub struct Rejection<'a> {
@@ -875,6 +896,29 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
         created_at: Timestamp(row.get(5)?),
         ended_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
         existence,
+    })
+}
+
+fn read_segment(row: &Row<'_>) -> rusqlite::Result<Segment> {
+    let purpose = match row.get::<_, String>(1)?.as_str() {
+        "detect" => Purpose::Detect,
+        _ => Purpose::Recognize,
+    };
+    let language = match row.get::<_, Option<String>>(3)? {
+        Some(code) => match Language::try_from(code) {
+            Ok(language) => Some(language),
+            Err(_) => return Err(rusqlite::Error::InvalidQuery),
+        },
+        None => None,
+    };
+    Ok(Segment {
+        row: SegmentRow(row.get(0)?),
+        purpose,
+        model: ModelName::new(&row.get::<_, String>(2)?),
+        language,
+        start: row.get::<_, i64>(4)?.cast_unsigned(),
+        end: row.get::<_, i64>(5)?.cast_unsigned(),
+        words: optional_json(row, 6)?,
     })
 }
 
