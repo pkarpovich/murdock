@@ -242,6 +242,25 @@ Locations follow macOS practice: `~/.config/murdock/config.toml` for settings, `
 | The file does not exist or is not audio | The job fails at once |
 | A model cannot start | The jobs that need it fail with the reason. No other model replaces it |
 
+## Telemetry
+
+With `[telemetry]` in the configuration murdock sends its traces over OTLP/HTTP and its log to the push API of Loki. The log on this Mac stays complete in both cases.
+
+One job is one trace. It starts at the call or the message that made the job, or at the caller, if the request has a W3C `traceparent` header. The job keeps that header in SQLite, so the work after a restart is in the same trace. The event of the job has the header too.
+
+| Span | What it is |
+|---|---|
+| `GET /v1/jobs/{id}` | A call over HTTP, with the route and not the path |
+| `HTTP GET` | The fetch of the keys of the authorization server |
+| `nats.process`, `nats.publish` | A message from the queue, an event to the queue |
+| `pipeline.stage.<step>` | One step of the pipeline: `prepare`, `detect`, `divide`, `recognize`, `diarize`, `assemble` or `write` |
+| `worker.start` | The load of a model |
+
+- All segments of a step share one span, because an hour of audio has more than 150 of them. `app.segments`, `app.audio_seconds` and `app.work_seconds` have the totals. The span is longer than `app.work_seconds` when an urgent job came between the segments.
+- A step that fails or must wait has the status `error` and the reason. `app.job_id` is on each step, and on the call or the message that made the job.
+- A line in Loki has the labels `service` and `level`. Its text is JSON with `msg`, the fields and `trace_id`.
+- A receiver that is away does not hold up the jobs. What it does not take is lost there. At the stop of the daemon each receiver gets 3 s for the rest.
+
 ## Repository
 
 ```
@@ -266,6 +285,7 @@ docs/       this document, the measurements and the plans
 | Input over HTTP and from a queue | One of them only | A queue keeps recordings while the Mac is off. HTTP needs no queue client in the caller |
 | The shared authorization server | A token in a local file | The same rule as in the other services, with a scope for each call |
 | Records are marked as deleted | Records are removed | A deleted job can still be examined |
+| The log goes to Loki directly | The log goes over OTLP with the traces | The other services write to Loki in this form, and the links between a line and its trace depend on it |
 | SQLite | An external queue | One machine and one process, nothing more to operate |
 
 ## Measured assumptions

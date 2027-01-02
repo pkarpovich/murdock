@@ -1,14 +1,17 @@
 use std::convert::Infallible;
 
 use anyhow::{Context as _, bail};
+use async_nats::HeaderValue;
 use async_nats::jetstream::consumer::{AckPolicy, pull};
 use async_nats::jetstream::{AckKind, Message};
 use futures_util::StreamExt;
 use serde_json::Value;
+use tracing::{Instrument, Span};
 
 use super::{Connection, PAUSE, Queue};
 use crate::request::{self, JobId, METADATA_BYTES, Order, Origin, Rules, validate};
 use crate::store::{Existence, Inserted, Rejection, Timestamp};
+use crate::telemetry;
 
 /// Why a message makes no job, with what the sender needs to recognize it.
 struct Rejected {
@@ -57,7 +60,19 @@ impl Queue {
         let mut messages = consumer.messages().await.context("asking for messages")?;
         tracing::info!(subject, "taking requests from the queue");
         while let Some(message) = messages.next().await {
-            self.take(message.context("waiting for a message")?).await?;
+            let message = message.context("waiting for a message")?;
+            let span = tracing::info_span!("nats.process", otel.kind = "consumer");
+            let parent = message
+                .headers
+                .as_ref()
+                .and_then(|all| all.get("traceparent"));
+            telemetry::follow(&span, parent.map(HeaderValue::as_str));
+            telemetry::set(&span, "messaging.destination.name", subject.clone());
+            let result = self.take(message).instrument(span.clone()).await;
+            if let Err(error) = &result {
+                telemetry::fail(&span, &format!("{error:#}"));
+            }
+            result?;
         }
         bail!("the server closed the subscription");
     }
@@ -81,6 +96,7 @@ impl Queue {
                 reason,
             }) => {
                 tracing::warn!(number, id, reason, "a message made no job");
+                telemetry::fail(&Span::current(), &reason);
                 self.store
                     .call(move |db| {
                         db.add_rejection(&Rejection {
@@ -103,6 +119,7 @@ impl Queue {
 
     async fn insert(&self, order: Order) -> anyhow::Result<Option<Rejected>> {
         let (id, metadata) = (order.id.to_string(), order.metadata.clone());
+        telemetry::set(&Span::current(), "app.job_id", id.clone());
         let inserted = self
             .store
             .call(move |db| db.insert_job(&order, Timestamp::now()))

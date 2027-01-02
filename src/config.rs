@@ -32,6 +32,7 @@ pub struct Config {
     pub storage: BTreeMap<String, PathBuf>,
     pub defaults: BTreeMap<Language, ModelName>,
     pub workers_dir: Option<PathBuf>,
+    pub telemetry: Option<Telemetry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,6 +50,14 @@ pub struct Nats {
     pub jobs_subject: String,
     pub events_subject: String,
     pub durable: String,
+}
+
+/// The addresses are the base ones, without the path of the call.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Telemetry {
+    pub otlp: Url,
+    pub loki: Url,
 }
 
 /// Where murdock keeps its files under a home directory.
@@ -151,6 +160,13 @@ impl Config {
         {
             return Err(wrong("workers_dir", "must be an absolute path"));
         }
+        if let Some(Telemetry { otlp, loki }) = &self.telemetry {
+            for (key, url) in [("telemetry.otlp", otlp), ("telemetry.loki", loki)] {
+                if !["http", "https"].contains(&url.scheme()) {
+                    return Err(wrong(key, "must be an http or https address"));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -179,6 +195,9 @@ events_subject = "murdock.events"
 durable = "murdock"
 [storage]
 nas = "/mnt/nas"
+[telemetry]
+otlp = "http://127.0.0.1:4318"
+loki = "http://127.0.0.1:3100"
 [defaults]
 ru = "gigaam-v3"
 "#;
@@ -195,6 +214,14 @@ ru = "gigaam-v3"
     }
 
     #[test]
+    fn telemetry_can_be_left_out() {
+        let (before, rest) = VALID.split_once("[telemetry]").unwrap();
+        let (_, after) = rest.split_once("[defaults]").unwrap();
+        let config = Config::parse(&format!("{before}[defaults]{after}")).unwrap();
+        assert!(config.telemetry.is_none());
+    }
+
+    #[test]
     fn each_mistake_names_its_key() {
         let cases = [
             ("listen = \"127.0.0.1:8791\"", "listen = 1", "listen"),
@@ -208,6 +235,9 @@ ru = "gigaam-v3"
                 "auth.jwks_url",
             ),
             ("\"/mnt/nas\"", "\"nas\"", "storage.nas"),
+            ("http://127.0.0.1:4318", "127.0.0.1:4318", "otlp"),
+            ("http://127.0.0.1:3100", "ftp://a", "telemetry.loki"),
+            ("loki = \"http://127.0.0.1:3100\"", "", "loki"),
             ("ru = \"gigaam-v3\"", "", "defaults"),
             ("ru = \"gigaam-v3\"", "russian = \"gigaam-v3\"", "russian"),
             ("listen =", "workers_dir = \"w\"\nlisten =", "workers_dir"),

@@ -5,17 +5,19 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Path, Request, State};
 use axum::http::{Method, StatusCode};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
+use tracing::{Instrument, Span};
 
 use crate::auth::Authenticator;
 use crate::models::Models;
 use crate::request::{self, JobId, Origin, Rules, validate};
 use crate::scheduler::Signal;
 use crate::store::{Existence, Inserted, Job, State as JobState, Store, StoreError, Timestamp};
+use crate::telemetry;
 
 const LARGEST_BODY: usize = 1024 * 1024;
 const READ: &str = "murdock:read";
@@ -74,7 +76,34 @@ pub fn router(api: Arc<Api>) -> Router {
         .route("/v1/jobs/{id}/result", get(result))
         .layer(DefaultBodyLimit::max(LARGEST_BODY))
         .layer(from_fn_with_state(Arc::clone(&api), authorize))
+        .layer(from_fn(trace))
         .with_state(api)
+}
+
+/// The name has the route and not the path, because each job would make a name of its own.
+async fn trace(request: Request, next: Next) -> Response {
+    let method = request.method().as_str();
+    let route = request.extensions().get::<MatchedPath>();
+    let name = match route {
+        Some(route) => format!("{method} {}", route.as_str()),
+        None => method.to_string(),
+    };
+    let span = tracing::info_span!("request", otel.name = name, otel.kind = "server");
+    let parent = request.headers().get("traceparent");
+    telemetry::follow(&span, parent.and_then(|value| value.to_str().ok()));
+    telemetry::set(&span, "http.request.method", method.to_string());
+    telemetry::set(&span, "url.path", request.uri().path().to_string());
+    if let Some(route) = route {
+        telemetry::set(&span, "http.route", route.as_str().to_string());
+    }
+    let response = next.run(request).instrument(span.clone()).await;
+    let status = response.status();
+    let code = i64::from(status.as_u16());
+    telemetry::set(&span, "http.response.status_code", code);
+    if status.is_server_error() {
+        telemetry::fail(&span, status.as_str());
+    }
+    response
 }
 
 async fn authorize(State(api): State<Arc<Api>>, request: Request, next: Next) -> Response {
@@ -131,6 +160,7 @@ async fn create(State(api): State<Arc<Api>>, body: Bytes) -> Result<Response, Re
         }
     };
     let id = order.id.clone();
+    telemetry::set(&Span::current(), "app.job_id", id.to_string());
     let inserted = api
         .store
         .call(move |db| db.insert_job(&order, Timestamp::now()))

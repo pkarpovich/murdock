@@ -30,14 +30,19 @@ durable = "murdock"
 [storage]
 media = "/Volumes/media"
 
+[telemetry]
+otlp = "http://otel.example.com:4318"
+loki = "http://loki.example.com:3100"
+
 [defaults]
 ru = "gigaam-v3"
 en = "parakeet-v3"
 ```
 
-- All keys are required, except `storage` and `workers_dir`. An unknown key is an error.
+- All keys are required, except `storage`, `telemetry` and `workers_dir`. An unknown key is an error.
 - `[storage]` names the roots that a request can use in `{"storage": "media", "path": "…"}`.
 - `[defaults]` names the recognition model of each language. The names are in `workers/*/models/*.toml`.
+- `[telemetry]` sends the traces to an OTLP receiver over HTTP and the log to Loki. Both are base addresses, without the path of the call. Without this section murdock sends nothing.
 
 ## NATS
 

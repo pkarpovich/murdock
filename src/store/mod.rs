@@ -238,6 +238,8 @@ pub struct Event {
     pub row: EventRow,
     pub message_id: String,
     pub body: String,
+    /// The trace of its job.
+    pub trace: Option<String>,
 }
 
 /// The shared handle. Every call runs on a blocking thread, one at a time.
@@ -753,14 +755,16 @@ impl Db {
         let event = self
             .connection
             .query_row(
-                "SELECT row, message_id, body FROM events
-                 WHERE sent_at IS NULL ORDER BY row LIMIT 1",
+                "SELECT events.row, message_id, body, request ->> '$.trace'
+                 FROM events LEFT JOIN jobs ON jobs.row = events.job
+                 WHERE sent_at IS NULL ORDER BY events.row LIMIT 1",
                 [],
                 |row| {
                     Ok(Event {
                         row: EventRow(row.get(0)?),
                         message_id: row.get(1)?,
                         body: row.get(2)?,
+                        trace: row.get(3)?,
                     })
                 },
             )

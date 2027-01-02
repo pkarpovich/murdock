@@ -4,9 +4,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tracing::Span;
 use uuid::Uuid;
 
 use crate::models::{Language, ModelName, Models};
+use crate::telemetry;
 
 const ID_LENGTH: usize = 128;
 pub const METADATA_BYTES: usize = 64 * 1024;
@@ -97,6 +99,9 @@ pub struct Order {
     pub speakers: Speakers,
     pub priority: Priority,
     pub metadata: Value,
+    /// The trace of the call that made the job, as a W3C `traceparent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<String>,
 }
 
 impl Order {
@@ -191,6 +196,7 @@ pub fn validate(request: Request, origin: Origin, rules: Rules<'_>) -> Result<Or
         speakers,
         priority,
         metadata,
+        trace: telemetry::traceparent(&Span::current()),
     };
     if reasons.is_empty() && order.single_model().is_none() {
         check_detection(&order, rules.models, &mut reasons);

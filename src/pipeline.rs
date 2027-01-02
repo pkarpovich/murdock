@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use tokio::task::spawn_blocking;
+use tracing::Instrument;
 
 use crate::audio::prepare::prepare;
 use crate::audio::segment::{Levels, detection_limits};
@@ -18,6 +20,7 @@ use crate::store::{
     Db, Job, JobRow, NewSegment, NewTrack, Problem, Purpose, Segment, Store, StoreError, Timestamp,
     Track, TrackRow,
 };
+use crate::telemetry;
 use crate::transcript;
 use crate::worker::{self, Audio, WorkerError, Workers};
 
@@ -105,6 +108,76 @@ pub struct Pipeline {
     pub storages: Storages,
     /// A directory for the decoded audio of the open jobs.
     pub work: PathBuf,
+    pub stages: Stages,
+}
+
+/// The spans of the work on the jobs. All the segments of a job share one span, because a span for
+/// each of them would make a trace too large to read.
+#[derive(Debug, Default)]
+pub struct Stages(Mutex<BTreeMap<JobRow, Stage>>);
+
+#[derive(Debug)]
+struct Stage {
+    name: &'static str,
+    span: tracing::Span,
+    segments: i64,
+    audio: Duration,
+    work: Duration,
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if self.segments > 0 {
+            telemetry::set(&self.span, "app.segments", self.segments);
+            telemetry::set(&self.span, "app.audio_seconds", self.audio.as_secs_f64());
+            telemetry::set(&self.span, "app.work_seconds", self.work.as_secs_f64());
+        }
+    }
+}
+
+impl Stages {
+    fn open(&self, job: &Job, name: &'static str) -> tracing::Span {
+        let mut stages = self.stages();
+        if let Some(stage) = stages.get(&job.row)
+            && stage.name == name
+        {
+            return stage.span.clone();
+        }
+        let span = tracing::info_span!("stage", otel.name = name);
+        telemetry::follow(&span, job.order.trace.as_deref());
+        telemetry::set(&span, "app.job_id", job.order.id.to_string());
+        let stage = Stage {
+            name,
+            span: span.clone(),
+            segments: 0,
+            audio: Duration::ZERO,
+            work: Duration::ZERO,
+        };
+        stages.insert(job.row, stage);
+        span
+    }
+
+    fn count(&self, job: JobRow, (audio, work): (Duration, Duration)) {
+        if let Some(stage) = self.stages().get_mut(&job) {
+            stage.segments += 1;
+            stage.audio += audio;
+            stage.work += work;
+        }
+    }
+
+    fn fail(&self, job: JobRow, problem: &str) {
+        if let Some(stage) = self.stages().remove(&job) {
+            telemetry::fail(&stage.span, problem);
+        }
+    }
+
+    fn close(&self, job: JobRow) {
+        self.stages().remove(&job);
+    }
+
+    fn stages(&self) -> MutexGuard<'_, BTreeMap<JobRow, Stage>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// # Errors
@@ -138,6 +211,21 @@ impl Pipeline {
     /// # Errors
     /// When the database fails. Every other failure is a state of the job.
     pub async fn advance(&self, job: &Job, unit: Unit) -> Result<Progress, StoreError> {
+        let span = self.stages.open(job, stage(&unit));
+        let has_more = match &unit {
+            Unit::Listen { .. } => true,
+            Unit::Prepare | Unit::Divide(_) | Unit::Diarize(_) | Unit::Assemble | Unit::Write => {
+                false
+            }
+        };
+        let result = self.work(job, unit).instrument(span).await;
+        if !has_more {
+            self.stages.close(job.row);
+        }
+        result
+    }
+
+    async fn work(&self, job: &Job, unit: Unit) -> Result<Progress, StoreError> {
         let name = name(&unit);
         let attempt = attempt(&unit);
         let result = match unit {
@@ -155,6 +243,7 @@ impl Pipeline {
         match self.store_failure(job, (failure, name, attempt)).await {
             Err(StoreError::Transition { .. }) => {
                 tracing::info!(job = %job.order.id, "the job was deleted during its work");
+                self.stages.close(job.row);
                 Ok(Progress::Continues)
             }
             result => result,
@@ -174,6 +263,7 @@ impl Pipeline {
             Failure::Wait(problem) => {
                 let error = format!("{unit}: {problem}");
                 tracing::warn!(job = %id, error, "the job waits");
+                self.stages.fail(row, &error);
                 self.store
                     .call(move |db| db.wait(row, &Problem::now(&error)))
                     .await?;
@@ -190,6 +280,10 @@ impl Pipeline {
                     .await?;
                 if attempts < ATTEMPTS {
                     tracing::warn!(job = %id, unit, attempts, problem, "an attempt failed");
+                    match attempt {
+                        Attempt::Segment(_) => {}
+                        Attempt::Track(_) | Attempt::Single => self.stages.fail(row, &problem),
+                    }
                     return Ok(Progress::Continues);
                 }
                 problem
@@ -198,6 +292,7 @@ impl Pipeline {
         };
         let error = format!("{unit}: {problem}");
         tracing::error!(job = %id, error, "the job failed");
+        self.stages.fail(row, &error);
         self.store
             .call(move |db| db.fail(row, &Problem::now(&error)))
             .await?;
@@ -219,6 +314,7 @@ impl Pipeline {
             if !self.store.call(move |db| db.has_ended(JobRow(row))).await? {
                 continue;
             }
+            self.stages.close(JobRow(row));
             if let Err(error) = tokio::fs::remove_dir_all(entry.path()).await {
                 tracing::warn!(path = %entry.path().display(), %error, "removing old audio");
             }
@@ -267,6 +363,7 @@ impl Pipeline {
             end,
             words: _,
         } = segment;
+        let started = Instant::now();
         let model = recognizer(&self.models, &model)?;
         let job = job.row;
         let tracks = self.store.call(move |db| db.tracks(job)).await?;
@@ -303,6 +400,8 @@ impl Pipeline {
         self.store
             .call(move |db| db.finish_segment(row, &words))
             .await?;
+        let audio = length(end - start);
+        self.stages.count(job, (audio, started.elapsed()));
         Ok(())
     }
 
@@ -413,6 +512,20 @@ enum Attempt {
     Segment(crate::store::SegmentRow),
     Track(TrackRow),
     Single,
+}
+
+fn stage(unit: &Unit) -> &'static str {
+    match unit {
+        Unit::Prepare => "pipeline.stage.prepare",
+        Unit::Listen { track: _, segment } => match segment.purpose {
+            Purpose::Detect => "pipeline.stage.detect",
+            Purpose::Recognize => "pipeline.stage.recognize",
+        },
+        Unit::Divide(_) => "pipeline.stage.divide",
+        Unit::Diarize(_) => "pipeline.stage.diarize",
+        Unit::Assemble => "pipeline.stage.assemble",
+        Unit::Write => "pipeline.stage.write",
+    }
 }
 
 fn attempt(unit: &Unit) -> Attempt {

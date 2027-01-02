@@ -9,9 +9,11 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+use tracing::{Instrument, Span};
 
 use crate::models::{Diarizer, Language, ModelName, Program, Recognizer};
 use crate::speech::{Turn, Word};
+use crate::telemetry;
 use process::{Output, Process};
 use protocol::Task;
 
@@ -79,6 +81,8 @@ struct Order {
 
 struct Call {
     order: Order,
+    /// The worker answers in its own task, which does not know the span of the caller.
+    span: Span,
     reply: oneshot::Sender<Result<Output, WorkerError>>,
 }
 
@@ -182,7 +186,8 @@ impl Workers {
 
 async fn call(lane: &mpsc::Sender<Call>, order: Order) -> Result<Output, WorkerError> {
     let (reply, answer) = oneshot::channel();
-    let call = Call { order, reply };
+    let span = Span::current();
+    let call = Call { order, span, reply };
     if lane.send(call).await.is_err() {
         return Err(WorkerError::Stopped);
     }
@@ -214,17 +219,33 @@ impl Worker {
                     call
                 }
             };
-            let Some(Call { order, reply }) = call else {
+            let Some(Call { order, span, reply }) = call else {
                 return;
             };
-            let result = self.answer(&mut loaded, order).await;
-            if let Err(error) = &result {
-                tracing::warn!(model = %self.model, %error, "a request failed");
-            }
+            let work = async {
+                let result = self.answer(&mut loaded, order).await;
+                if let Err(error) = &result {
+                    tracing::warn!(model = %self.model, %error, "a request failed");
+                }
+                result
+            };
+            let result = work.instrument(span).await;
             if reply.send(result).is_err() {
                 tracing::debug!(model = %self.model, "nobody waits for this answer");
             }
         }
+    }
+
+    async fn start(&self) -> Result<Process, WorkerError> {
+        let span = tracing::info_span!("worker.start");
+        telemetry::set(&span, "app.model", self.model.to_string());
+        let started = Process::start(&self.model, &self.program, self.limits.ready)
+            .instrument(span.clone())
+            .await;
+        if let Err(error) = &started {
+            telemetry::fail(&span, &error.to_string());
+        }
+        started
     }
 
     async fn answer(
@@ -240,7 +261,7 @@ impl Worker {
         }
         let mut process = match loaded.take() {
             Some(process) => process,
-            None => Process::start(&self.model, &self.program, self.limits.ready).await?,
+            None => self.start().await?,
         };
         let result = process.ask(&task, limit).await;
         match &result {
