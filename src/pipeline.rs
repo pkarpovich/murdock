@@ -483,8 +483,11 @@ impl Pipeline {
         let row = job.row;
         self.store
             .call(move |db| {
+                let stored = db.tracks(row)?;
+                // Only version 1 made more than one track: one for each channel, as its speaker.
+                let channels = stored.len() > 1;
                 let mut tracks = Vec::new();
-                for track in db.tracks(row)? {
+                for track in stored {
                     let mut words = Vec::new();
                     for segment in db.segments(track.row)? {
                         match segment.purpose {
@@ -493,7 +496,7 @@ impl Pipeline {
                         }
                     }
                     tracks.push(match track.turns {
-                        None => transcript::by_pause(words),
+                        None => transcript::by_pause(words, channels.then_some(track.number)),
                         Some(turns) => transcript::by_voice(words, turns),
                     });
                 }

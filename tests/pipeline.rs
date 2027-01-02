@@ -9,7 +9,10 @@ use murdock::models::{Defaults, Language, ModelName, Models};
 use murdock::pipeline::{Pipeline, Progress, Stages, Unit};
 use murdock::request::{Order, Origin, Request, Rules, validate};
 use murdock::scheduler::{Scheduler, Signal};
-use murdock::store::{Db, Inserted, Job, Problem, Purpose, State, Store, Timestamp};
+use murdock::speech::Word;
+use murdock::store::{
+    Db, Inserted, Job, NewSegment, NewTrack, Problem, Purpose, State, Store, Timestamp,
+};
 use murdock::worker::{Limits, Workers};
 use serde_json::json;
 use tempfile::TempDir;
@@ -267,6 +270,41 @@ async fn speakers_are_separated_only_with_a_model() {
     assert_eq!((log.len(), separated), (4, 1), "{log:?}");
     let other = std::fs::read_to_string(home.path("control-other/log")).unwrap();
     assert_eq!(other.lines().count(), 1, "{other}");
+}
+
+#[tokio::test]
+async fn the_channel_tracks_of_version_1_keep_their_speakers() {
+    let home = Home::new();
+    home.record("meeting", &[&[(RUSSIAN, 3)], &[(RUSSIAN, 3)]]);
+    let order = home.submit(request("meeting")).await;
+    let row = home.job(&order).await.row;
+    let track = |number, start: f64| NewTrack {
+        number,
+        samples: 48_000,
+        spans: None,
+        segments: vec![NewSegment {
+            purpose: Purpose::Recognize,
+            model: ModelName::new("ru-model"),
+            language: None,
+            start: 0,
+            end: 48_000,
+            words: Some(vec![Word {
+                text: format!("word-{number}"),
+                start,
+                end: start + 0.5,
+            }]),
+        }],
+    };
+    let tracks = [track(1, 2.0), track(2, 0.0)];
+    home.store
+        .call(move |db| db.add_tracks(row, &tracks))
+        .await
+        .unwrap();
+    run_until(&home, async || home.job(&order).await.ended_at.is_some()).await;
+    assert_eq!(
+        home.text("meeting"),
+        "[00:00:00 - 00:00:00] Speaker 2: word-2\n[00:00:02 - 00:00:02] Speaker 1: word-1\n"
+    );
 }
 
 #[tokio::test]
