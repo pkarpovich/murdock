@@ -63,6 +63,33 @@ impl fmt::Display for ModelName {
     }
 }
 
+/// What a request says about the model of a step.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "String")]
+pub enum Choice {
+    Default,
+    Named(ModelName),
+}
+
+const DEFAULT: &str = "default";
+
+impl From<String> for Choice {
+    fn from(text: String) -> Self {
+        if text == DEFAULT {
+            return Self::Default;
+        }
+        Self::Named(ModelName(text))
+    }
+}
+
+/// The models that `default` in a request stands for.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Defaults {
+    pub speaker_model: Option<ModelName>,
+    #[serde(flatten)]
+    pub recognition: BTreeMap<Language, ModelName>,
+}
+
 /// How to start a worker. The command is relative to the directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -111,13 +138,13 @@ pub enum ModelsError {
     Duplicate(ModelName),
     #[error("more than one model is a detector: `{0}` and `{1}`")]
     Detectors(ModelName, ModelName),
-    #[error("more than one model separates speakers: `{0}` and `{1}`")]
-    Diarizers(ModelName, ModelName),
     #[error("the default model `{model}` for `{language}` does not exist")]
     MissingDefault {
         language: Language,
         model: ModelName,
     },
+    #[error("the default speaker model `{0}` does not exist")]
+    MissingSpeakerDefault(ModelName),
     #[error("the default model `{model}` does not support `{language}`")]
     WrongDefault {
         language: Language,
@@ -146,13 +173,13 @@ struct Descriptor {
     command: Vec<String>,
 }
 
-/// The installed models and the default one for each language.
+/// The installed models and the default ones.
 #[derive(Debug)]
 pub struct Models {
     recognizers: BTreeMap<ModelName, Recognizer>,
     detector: Option<ModelName>,
-    diarizer: Option<Diarizer>,
-    defaults: BTreeMap<Language, ModelName>,
+    diarizers: BTreeMap<ModelName, Diarizer>,
+    defaults: Defaults,
 }
 
 impl Models {
@@ -160,11 +187,11 @@ impl Models {
     ///
     /// # Errors
     /// When a descriptor is not valid or the set of models is contradictory.
-    pub fn load(dir: &Path, defaults: &BTreeMap<Language, ModelName>) -> Result<Self, ModelsError> {
+    pub fn load(dir: &Path, defaults: &Defaults) -> Result<Self, ModelsError> {
         let mut models = Self {
             recognizers: BTreeMap::new(),
             detector: None,
-            diarizer: None,
+            diarizers: BTreeMap::new(),
             defaults: defaults.clone(),
         };
         for worker in entries(dir)? {
@@ -196,13 +223,26 @@ impl Models {
     }
 
     #[must_use]
-    pub fn diarizer(&self) -> Option<&Diarizer> {
-        self.diarizer.as_ref()
+    pub fn diarizer(&self, name: &ModelName) -> Option<&Diarizer> {
+        self.diarizers.get(name)
+    }
+
+    pub fn recognizers(&self) -> impl Iterator<Item = &Recognizer> {
+        self.recognizers.values()
+    }
+
+    pub fn diarizers(&self) -> impl Iterator<Item = &Diarizer> {
+        self.diarizers.values()
     }
 
     #[must_use]
     pub fn default_for(&self, language: &Language) -> Option<&ModelName> {
-        self.defaults.get(language)
+        self.defaults.recognition.get(language)
+    }
+
+    #[must_use]
+    pub fn default_speaker_model(&self) -> Option<&ModelName> {
+        self.defaults.speaker_model.as_ref()
     }
 
     fn add(&mut self, path: &Path, worker: &Path) -> Result<(), ModelsError> {
@@ -235,13 +275,10 @@ impl Models {
         if command.is_empty() {
             return Err(wrong("`command` must not be empty"));
         }
-        let taken = self.recognizers.contains_key(&name);
-        if taken
-            || self
-                .diarizer
-                .as_ref()
-                .is_some_and(|other| other.name == name)
-        {
+        if name.as_str() == DEFAULT {
+            return Err(wrong("`name` must not be `default`"));
+        }
+        if self.recognizers.contains_key(&name) || self.diarizers.contains_key(&name) {
             return Err(ModelsError::Duplicate(name));
         }
         let program = Program {
@@ -281,17 +318,18 @@ impl Models {
                 self.recognizers.insert(name, recognizer);
             }
             Task::Diarize => {
-                if let Some(other) = self.diarizer.take() {
-                    return Err(ModelsError::Diarizers(other.name, name));
-                }
-                self.diarizer = Some(Diarizer { name, program });
+                let diarizer = Diarizer {
+                    name: name.clone(),
+                    program,
+                };
+                self.diarizers.insert(name, diarizer);
             }
         }
         Ok(())
     }
 
     fn check_defaults(&self) -> Result<(), ModelsError> {
-        for (language, model) in &self.defaults {
+        for (language, model) in &self.defaults.recognition {
             let Some(recognizer) = self.recognizers.get(model) else {
                 return Err(ModelsError::MissingDefault {
                     language: language.clone(),
@@ -304,6 +342,11 @@ impl Models {
                     model: model.clone(),
                 });
             }
+        }
+        if let Some(model) = &self.defaults.speaker_model
+            && !self.diarizers.contains_key(model)
+        {
+            return Err(ModelsError::MissingSpeakerDefault(model.clone()));
         }
         Ok(())
     }
@@ -334,7 +377,7 @@ fn unreadable(path: &Path, source: std::io::Error) -> ModelsError {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use super::{BTreeMap, Language, ModelName, Models, Path};
+    use super::{BTreeMap, Defaults, Language, ModelName, Models, Path};
 
     pub const RUSSIAN: &str = "name = \"ru-model\"\ntask = \"recognize\"\nlanguages = [\"ru\"]\nsegment_seconds = 22\nmin_segment_seconds = 15\ncommand = [\"ru\"]\n";
     pub const BOTH: &str = "name = \"both-model\"\ntask = \"recognize\"\nlanguages = [\"ru\", \"en\", \"de\"]\nsegment_seconds = 120\nmin_segment_seconds = 80\ndetector = true\ncommand = [\"both\"]\n";
@@ -344,12 +387,15 @@ pub(crate) mod testing {
         Language::try_from(code.to_string()).expect("a test language is valid")
     }
 
-    pub fn defaults(pairs: &[(&str, &str)]) -> BTreeMap<Language, ModelName> {
-        let mut defaults = BTreeMap::new();
+    pub fn defaults(pairs: &[(&str, &str)]) -> Defaults {
+        let mut recognition = BTreeMap::new();
         for (code, model) in pairs {
-            defaults.insert(language(code), ModelName::new(model));
+            recognition.insert(language(code), ModelName::new(model));
         }
-        defaults
+        Defaults {
+            speaker_model: None,
+            recognition,
+        }
     }
 
     pub fn write(dir: &Path, descriptors: &[&str]) {
@@ -363,11 +409,14 @@ pub(crate) mod testing {
     pub fn models(descriptors: &[&str]) -> Models {
         let dir = tempfile::tempdir().expect("a test directory");
         write(dir.path(), descriptors);
-        let defaults = defaults(&[
+        let mut defaults = defaults(&[
             ("ru", "ru-model"),
             ("en", "both-model"),
             ("de", "both-model"),
         ]);
+        if descriptors.contains(&VOICES) {
+            defaults.speaker_model = Some(ModelName::new("voices"));
+        }
         Models::load(dir.path(), &defaults).expect("the test models load")
     }
 }
@@ -388,18 +437,36 @@ mod tests {
 
     #[test]
     fn descriptors_of_all_workers_load() {
-        let models = models(&[RUSSIAN, BOTH, VOICES]);
+        let other = VOICES.replace("name = \"voices\"", "name = \"other\"");
+        let models = models(&[RUSSIAN, BOTH, VOICES, &other]);
         let russian = models.recognizer(&ModelName::new("ru-model")).unwrap();
         assert_eq!(russian.limits.longest, Duration::from_secs(22));
         assert!(russian.program.dir.ends_with("worker-0"));
         assert_eq!(models.detector().unwrap().name.as_str(), "both-model");
-        assert_eq!(models.diarizer().unwrap().name.as_str(), "voices");
+        for (name, dir) in [("voices", "worker-2"), ("other", "worker-3")] {
+            let diarizer = models.diarizer(&ModelName::new(name)).unwrap();
+            assert!(diarizer.program.dir.ends_with(dir), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_default_speaker_model_must_separate_speakers() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &[RUSSIAN, VOICES]);
+        for name in ["none", "ru-model"] {
+            let mut defaults = defaults(&[]);
+            defaults.speaker_model = Some(ModelName::new(name));
+            let error = Models::load(dir.path(), &defaults).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("speaker model `{name}`")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
     fn contradictory_sets_are_refused() {
         let second = BOTH.replace("both-model", "other");
-        let voices = VOICES.replace("\"voices\"\ntask", "\"other\"\ntask");
         let cases: [Case<'_>; 6] = [
             (
                 &[RUSSIAN, RUSSIAN],
@@ -408,9 +475,9 @@ mod tests {
             ),
             (&[BOTH, &second], &[], "more than one model is a detector"),
             (
-                &[VOICES, &voices],
+                &[VOICES, VOICES],
                 &[],
-                "more than one model separates speakers",
+                "two descriptors have the name `voices`",
             ),
             (
                 &[RUSSIAN],
@@ -442,6 +509,7 @@ mod tests {
                 "under",
             ),
             ("task = \"recognize\"", "task = \"sing\"", "sing"),
+            ("\"ru-model\"", "\"default\"", "`name`"),
             ("command", "comand", "comand"),
         ];
         for (from, to, expected) in cases {

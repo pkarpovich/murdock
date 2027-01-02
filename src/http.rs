@@ -13,7 +13,7 @@ use serde_json::json;
 use tracing::{Instrument, Span};
 
 use crate::auth::Authenticator;
-use crate::models::Models;
+use crate::models::{Diarizer, Models, Recognizer};
 use crate::request::{self, JobId, Origin, Rules, validate};
 use crate::scheduler::Signal;
 use crate::store::{Existence, Inserted, Job, State as JobState, Store, StoreError, Timestamp};
@@ -24,7 +24,8 @@ const READ: &str = "murdock:read";
 const WRITE: &str = "murdock:write";
 
 /// The scope of each call. A call that is not here is refused.
-const SCOPES: [(Method, &str, &str); 4] = [
+const SCOPES: [(Method, &str, &str); 5] = [
+    (Method::GET, "/v1/models", READ),
     (Method::POST, "/v1/jobs", WRITE),
     (Method::GET, "/v1/jobs/{id}", READ),
     (Method::GET, "/v1/jobs/{id}/result", READ),
@@ -71,6 +72,7 @@ fn refuse(status: StatusCode, reason: &str) -> Refused {
 
 pub fn router(api: Arc<Api>) -> Router {
     Router::new()
+        .route("/v1/models", get(list_models))
         .route("/v1/jobs", post(create))
         .route("/v1/jobs/{id}", get(show).delete(delete))
         .route("/v1/jobs/{id}/result", get(result))
@@ -139,6 +141,38 @@ async fn authorize(State(api): State<Arc<Api>>, request: Request, next: Next) ->
     response
 }
 
+async fn list_models(State(api): State<Arc<Api>>) -> Response {
+    let mut models = Vec::new();
+    for recognizer in api.models.recognizers() {
+        let Recognizer {
+            name,
+            languages,
+            limits: _,
+            program: _,
+        } = recognizer;
+        let mut default_for = Vec::new();
+        for language in languages {
+            if api.models.default_for(language) == Some(name) {
+                default_for.push(language);
+            }
+        }
+        models.push(json!({
+            "name": name,
+            "task": "recognize",
+            "languages": languages,
+            "default_for": default_for,
+        }));
+    }
+    for Diarizer { name, program: _ } in api.models.diarizers() {
+        models.push(json!({
+            "name": name,
+            "task": "diarize",
+            "default": api.models.default_speaker_model() == Some(name),
+        }));
+    }
+    Json(json!({ "models": models })).into_response()
+}
+
 async fn create(State(api): State<Arc<Api>>, body: Bytes) -> Result<Response, Refused> {
     let request: request::Request = match serde_json::from_slice(&body) {
         Ok(request) => request,
@@ -198,6 +232,7 @@ async fn show(State(api): State<Arc<Api>>, Path(id): Path<String>) -> Result<Res
         "error": error,
         "progress": progress,
         "models": order.models,
+        "speaker_model": order.speaker_model,
         "metadata": order.metadata,
     });
     Ok(Json(body).into_response())

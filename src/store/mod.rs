@@ -12,7 +12,18 @@ use crate::request::{JobId, Order, Priority};
 use crate::speech::{Span, Turn, Utterance, Word};
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+/// Version 1 had one field for the channels and the voices, and senko was its only speaker model.
+/// A job by channel that has no tracks yet loses its speakers, because channels are always mixed now.
+const FROM_VERSION_1: &str = "
+    UPDATE jobs SET request = json_remove(
+        json_set(
+            request,
+            '$.speaker_model',
+            CASE request ->> '$.speakers' WHEN 'voice' THEN 'senko' END
+        ),
+        '$.speakers'
+    )";
 const FIRST_RETRY: Duration = Duration::from_mins(1);
 const LONGEST_RETRY: Duration = Duration::from_mins(30);
 const WAITING_LIMIT: Duration = Duration::from_hours(24);
@@ -282,9 +293,11 @@ pub struct Db {
 
 impl Db {
     /// Opens the database and returns the jobs that ran when murdock stopped to the queue.
+    /// A database of version 1 is changed to the current version, and an older murdock cannot open it
+    /// after that.
     ///
     /// # Errors
-    /// When the file cannot be opened or belongs to another version.
+    /// When the file cannot be opened or has a version that this murdock does not know.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(dir) = path.parent()
             && let Err(source) = std::fs::create_dir_all(dir)
@@ -302,6 +315,12 @@ impl Db {
             0 => {
                 let transaction = connection.transaction()?;
                 transaction.execute_batch(SCHEMA)?;
+                transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                transaction.commit()?;
+            }
+            1 => {
+                let transaction = connection.transaction()?;
+                transaction.execute_batch(FROM_VERSION_1)?;
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 transaction.commit()?;
             }

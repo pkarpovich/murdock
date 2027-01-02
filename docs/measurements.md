@@ -47,9 +47,26 @@ Diarization took the same 1.7 s alone and beside recognition.
 
 In turn, a recording of an hour waits 5 to 8 s for its diarization. An urgent job waits at most for one diarization in work: about 2 s for 20 minutes of audio, about 24 s for a podcast of 2 h 59 min.
 
+## Mixed channels
+
+Date: 2027-01-02. Three meetings with one person in the first channel and the others in the second. senko got the mix, and its speakers are compared with the channel of each word. Whether senko separates the voices inside one channel correctly is not measured.
+
+| Meeting | Speakers found | Words on a speaker of the other channel |
+|---|---|---|
+| Russian, 26 min | 4, of them 3 in the second channel | 3.0% of 3,686 |
+| English, 25 min | 2 | 4.0% of 3,512 |
+| Both languages, 53 min | 2 | 4.8% of 5,716 |
+
+Recognition of the mix loses words where two people speak at once. The first 10 minutes of two meetings, compared with the text of the separate channels:
+
+| Meeting | Same words, one voice | Same words, two voices at once |
+|---|---|---|
+| English, parakeet-v3 | 96% of 1,207 | 89% of 295 |
+| Russian, gigaam-v3 | 91% of 1,299 | 75% of 107 |
+
 ## Comparison with the service that murdock replaces
 
-Both services got copies of the same recordings on the same day, one at a time. The time of murdock is from the message to the event. The requests went through the queue with `scripts/acceptance.py`.
+Both services got copies of the same recordings on the same day, one at a time. The time of murdock is from the message to the event. The requests went through the queue with `scripts/acceptance.py`. In this version murdock still recognized each channel of a meeting apart.
 
 | Recording | Length | Model | Before | murdock | Words that differ |
 |---|---|---|---|---|---|

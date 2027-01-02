@@ -7,7 +7,7 @@ use serde_json::Value;
 use tracing::Span;
 use uuid::Uuid;
 
-use crate::models::{Language, ModelName, Models};
+use crate::models::{Choice, Language, ModelName, Models};
 use crate::telemetry;
 
 const ID_LENGTH: usize = 128;
@@ -59,15 +59,6 @@ pub struct Source {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Speakers {
-    #[default]
-    None,
-    Voice,
-    Channel,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum Priority {
     Urgent,
     #[default]
@@ -81,22 +72,21 @@ pub struct Request {
     pub id: Option<String>,
     pub source: Source,
     pub languages: Vec<String>,
-    #[serde(default)]
-    pub speakers: Speakers,
-    pub model: Option<ModelName>,
+    pub recognition_model: Option<Choice>,
+    pub speaker_model: Option<Choice>,
     #[serde(default)]
     pub priority: Priority,
     #[serde(default)]
     pub metadata: Value,
 }
 
-/// A request that passed the checks, with the model for each language.
+/// A request that passed the checks, with the names of its models.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Order {
     pub id: JobId,
     pub source: Source,
     pub models: BTreeMap<Language, ModelName>,
-    pub speakers: Speakers,
+    pub speaker_model: Option<ModelName>,
     pub priority: Priority,
     pub metadata: Value,
     /// The trace of the call that made the job, as a W3C `traceparent`.
@@ -147,8 +137,8 @@ pub fn validate(request: Request, origin: Origin, rules: Rules<'_>) -> Result<Or
         id,
         source,
         languages,
-        speakers,
-        model,
+        recognition_model,
+        speaker_model,
         priority,
         metadata,
     } = request;
@@ -172,16 +162,17 @@ pub fn validate(request: Request, origin: Origin, rules: Rules<'_>) -> Result<Or
     };
 
     check_source(&source, rules.storage, &mut reasons);
-    let models = choose_models(&languages, model.as_ref(), (rules.models, &mut reasons));
-
-    match speakers {
-        Speakers::None | Speakers::Channel => {}
-        Speakers::Voice => {
-            if rules.models.diarizer().is_none() {
-                reasons.push("no model separates speakers by voice".to_string());
-            }
+    let named = match &recognition_model {
+        Some(Choice::Named(name)) => Some(name),
+        Some(Choice::Default) => None,
+        None => {
+            reasons
+                .push("`recognition_model` must be the name of a model or `default`".to_string());
+            None
         }
-    }
+    };
+    let models = choose_models(&languages, named, (rules.models, &mut reasons));
+    let speaker_model = choose_speaker_model(speaker_model, (rules.models, &mut reasons));
     if metadata.to_string().len() > METADATA_BYTES {
         reasons.push(format!("`metadata` is over {METADATA_BYTES} bytes"));
     }
@@ -193,7 +184,7 @@ pub fn validate(request: Request, origin: Origin, rules: Rules<'_>) -> Result<Or
         id,
         source,
         models,
-        speakers,
+        speaker_model,
         priority,
         metadata,
         trace: telemetry::traceparent(&Span::current()),
@@ -273,7 +264,7 @@ fn choose_models(
             }
         };
         let Some(name) = named.or_else(|| models.default_for(&language)) else {
-            reasons.push(format!("no model is set for `{language}`"));
+            reasons.push(format!("no default model is set for `{language}`"));
             continue;
         };
         if let Some(recognizer) = models.recognizer(name)
@@ -287,6 +278,26 @@ fn choose_models(
         }
     }
     chosen
+}
+
+fn choose_speaker_model(
+    choice: Option<Choice>,
+    (models, reasons): (&Models, &mut Vec<String>),
+) -> Option<ModelName> {
+    let name = match choice? {
+        Choice::Named(name) => name,
+        Choice::Default => {
+            let Some(name) = models.default_speaker_model() else {
+                reasons.push("no default speaker model is set".to_string());
+                return None;
+            };
+            name.clone()
+        }
+    };
+    if models.diarizer(&name).is_none() {
+        reasons.push(format!("the speaker model `{name}` does not exist"));
+    }
+    Some(name)
 }
 
 fn check_detection(order: &Order, models: &Models, reasons: &mut Vec<String>) {
@@ -311,7 +322,7 @@ pub(crate) mod testing {
             "id": id,
             "source": {"path": "/recordings/one.mp3"},
             "models": {"ru": "ru-model"},
-            "speakers": "none",
+            "speaker_model": null,
             "priority": priority,
             "metadata": {"title": "One"},
         });
@@ -331,6 +342,7 @@ mod tests {
             "id": "one",
             "source": {"storage": "nas", "path": "a/b.mp3"},
             "languages": ["ru"],
+            "recognition_model": "default",
         });
         for (key, value) in change.as_object().unwrap() {
             request[key] = value.clone();
@@ -349,7 +361,7 @@ mod tests {
         let order = check(&json!({}), Origin::Queue, &[RUSSIAN, BOTH]).unwrap();
         assert_eq!(order.id.as_str(), "one");
         assert_eq!(order.priority, Priority::Normal);
-        assert_eq!(order.speakers, Speakers::None);
+        assert_eq!(order.speaker_model, None);
         assert_eq!(order.single_model().unwrap().as_str(), "ru-model");
     }
 
@@ -369,7 +381,7 @@ mod tests {
         assert!(order.single_model().is_none());
         assert_eq!(order.models[&language("en")].as_str(), "both-model");
 
-        let named = json!({"languages": ["ru", "de"], "model": "both-model"});
+        let named = json!({"languages": ["ru", "de"], "recognition_model": "both-model"});
         let order = check(&named, Origin::Http, &[RUSSIAN, BOTH]).unwrap();
         assert_eq!(order.single_model().unwrap().as_str(), "both-model");
     }
@@ -398,16 +410,34 @@ mod tests {
             ),
             (json!({"languages": []}), "`languages` must not be empty"),
             (json!({"languages": ["russian"]}), "two-letter"),
-            (json!({"languages": ["fr"]}), "no model is set for `fr`"),
+            (
+                json!({"languages": ["fr"]}),
+                "no default model is set for `fr`",
+            ),
             (json!({"languages": ["ru", "ru"]}), "twice"),
             (
                 json!({"languages": ["ru", "de"]}),
                 "`de` cannot be told apart",
             ),
-            (json!({"model": "none"}), "`none` does not exist"),
-            (json!({"model": "voices"}), "`voices` does not exist"),
+            (json!({"recognition_model": null}), "`recognition_model`"),
             (
-                json!({"languages": ["en"], "model": "ru-model"}),
+                json!({"recognition_model": "none"}),
+                "recognition model `none` does not exist",
+            ),
+            (
+                json!({"recognition_model": "voices"}),
+                "recognition model `voices` does not exist",
+            ),
+            (
+                json!({"speaker_model": "none"}),
+                "speaker model `none` does not exist",
+            ),
+            (
+                json!({"speaker_model": "ru-model"}),
+                "speaker model `ru-model` does not exist",
+            ),
+            (
+                json!({"languages": ["en"], "recognition_model": "ru-model"}),
                 "does not support `en`",
             ),
             (json!({"metadata": long}), "`metadata` is over"),
@@ -420,11 +450,35 @@ mod tests {
     }
 
     #[test]
-    fn voices_need_a_model() {
-        let voice = json!({"speakers": "voice"});
-        assert!(check(&voice, Origin::Http, &[RUSSIAN, BOTH, VOICES]).is_ok());
-        let refusal = check(&voice, Origin::Http, &[RUSSIAN, BOTH]).unwrap_err();
-        assert!(refusal.to_string().contains("separates speakers"));
+    fn the_speaker_model_is_named_or_the_default_or_none() {
+        let other = VOICES.replace("name = \"voices\"", "name = \"other\"");
+        let cases = [
+            (json!("other"), Some("other")),
+            (json!("default"), Some("voices")),
+            (json!(null), None),
+        ];
+        for (choice, expected) in cases {
+            let change = json!({"speaker_model": choice});
+            let order = check(&change, Origin::Http, &[RUSSIAN, BOTH, VOICES, &other]).unwrap();
+            let name = order.speaker_model.as_ref().map(ModelName::as_str);
+            assert_eq!(name, expected);
+        }
+        let default = json!({"speaker_model": "default"});
+        let refusal = check(&default, Origin::Http, &[RUSSIAN, BOTH]).unwrap_err();
+        assert_eq!(refusal.to_string(), "no default speaker model is set");
+    }
+
+    #[test]
+    fn a_request_without_a_recognition_model_is_refused() {
+        let request = json!({"source": {"path": "/a.mp3"}, "languages": ["ru"]});
+        let models = models(&[RUSSIAN, BOTH]);
+        let rules = Rules {
+            models: &models,
+            storage: &BTreeMap::new(),
+        };
+        let request = serde_json::from_value(request).unwrap();
+        let refusal = validate(request, Origin::Http, rules).unwrap_err();
+        assert!(refusal.to_string().contains("`recognition_model`"));
     }
 
     #[test]
@@ -444,8 +498,11 @@ mod tests {
 
     #[test]
     fn an_unknown_field_is_an_error() {
-        let request = json!({"source": {"path": "/a"}, "languages": ["ru"], "langs": 1});
-        let error = serde_json::from_value::<Request>(request).unwrap_err();
-        assert!(error.to_string().contains("langs"));
+        for name in ["langs", "speakers", "model"] {
+            let mut request = json!({"source": {"path": "/a"}, "languages": ["ru"]});
+            request[name] = json!("voice");
+            let error = serde_json::from_value::<Request>(request).unwrap_err();
+            assert!(error.to_string().contains(&format!("`{name}`")), "{error}");
+        }
     }
 }

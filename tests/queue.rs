@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_nats::jetstream::{self, consumer, stream};
 use common::Server;
 use murdock::config::Nats;
-use murdock::models::{Language, ModelName, Models};
+use murdock::models::{Defaults, Language, ModelName, Models};
 use murdock::queue::Queue;
 use murdock::request::JobId;
 use murdock::scheduler::Signal;
@@ -46,7 +46,10 @@ impl Home {
 
     fn queue(&self, port: u16) -> Queue {
         let russian = Language::try_from("ru".to_string()).unwrap();
-        let defaults = BTreeMap::from([(russian, ModelName::new("ru-model"))]);
+        let defaults = Defaults {
+            speaker_model: None,
+            recognition: BTreeMap::from([(russian, ModelName::new("ru-model"))]),
+        };
         Queue {
             settings: Nats {
                 url: format!("nats://127.0.0.1:{port}"),
@@ -162,7 +165,7 @@ impl Outside {
 fn request(id: &str) -> String {
     let source = json!({"path": "/talk.m4a"});
     let metadata = json!({"title": id});
-    json!({"id": id, "source": source, "languages": ["ru"], "metadata": metadata}).to_string()
+    json!({"id": id, "source": source, "languages": ["ru"], "recognition_model": "default", "metadata": metadata}).to_string()
 }
 
 async fn run(queue: &Queue, test: Pin<Box<impl Future<Output = ()>>>) {
@@ -224,7 +227,7 @@ async fn a_wrong_message_gives_an_event_and_does_not_come_back() {
             home.delete("deleted").await;
             let wrong =
                 json!({"id": "running", "languages": [], "source": {"path": "x"}, "metadata": 7});
-            let no_id = json!({"languages": ["ru"], "source": {"path": "/a.m4a"}});
+            let no_id = json!({"languages": ["ru"], "recognition_model": "default", "source": {"path": "/a.m4a"}});
             let large = json!({"id": "large", "metadata": "x".repeat(70_000)});
             let bodies = [
                 "no json".to_string(),
