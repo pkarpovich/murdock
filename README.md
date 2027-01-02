@@ -30,14 +30,19 @@ durable = "murdock"
 [storage]
 media = "/Volumes/media"
 
+[telemetry]
+otlp = "http://otel.example.com:4318"
+loki = "http://loki.example.com:3100"
+
 [defaults]
 ru = "gigaam-v3"
 en = "parakeet-v3"
 ```
 
-- All keys are required, except `storage` and `workers_dir`. An unknown key is an error.
+- All keys are required, except `storage`, `telemetry` and `workers_dir`. An unknown key is an error.
 - `[storage]` names the roots that a request can use in `{"storage": "media", "path": "…"}`.
 - `[defaults]` names the recognition model of each language. The names are in `workers/*/models/*.toml`.
+- `[telemetry]` sends the traces to an OTLP receiver over HTTP and the log to Loki. Both are base addresses, without the path of the call. Without this section murdock sends nothing.
 
 ## NATS
 
@@ -73,7 +78,7 @@ murdock install
 
 After `brew upgrade`, run `murdock install` again. Do it soon: the daemon that runs is still the old version, but after a restart the new version would start with the old workers. An interrupted job continues after the start.
 
-macOS asks for access to a network volume when murdock reads it for the first time. Until somebody allows it, the jobs from that volume are in the state `waiting`. If the NATS server or the authorization server is on the local network, macOS asks for access to that too. Without it the log repeats `client error: nats: IO error`.
+macOS asks for access to a network volume when murdock reads it for the first time. Until somebody allows it, the jobs from that volume are in the state `waiting`. If the NATS server or the authorization server is on the local network, macOS asks for access to that too. Without it the log repeats `client error: nats: IO error`. The same is true for the receivers in `[telemetry]`: without the access the log has `Loki does not take the log` or `BatchSpanProcessor.ExportError`.
 
 `murdock` has three commands:
 

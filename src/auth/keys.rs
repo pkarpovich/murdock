@@ -10,7 +10,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
+use tracing::{Instrument, Span};
 use url::Url;
+
+use crate::telemetry;
 
 const LARGEST_SET: usize = 64 * 1024;
 const FETCH_LIMIT: Duration = Duration::from_secs(10);
@@ -94,7 +97,20 @@ impl Keys {
     }
 
     async fn fetch(&self) -> Result<(), KeysError> {
+        let span = tracing::info_span!("HTTP GET", otel.kind = "client");
+        telemetry::set(&span, "http.request.method", "GET");
+        telemetry::set(&span, "url.full", self.url.to_string());
+        let result = self.load().instrument(span.clone()).await;
+        if let Err(error) = &result {
+            telemetry::fail(&span, &error.to_string());
+        }
+        result
+    }
+
+    async fn load(&self) -> Result<(), KeysError> {
         let response = self.client.get(self.url.clone()).send().await?;
+        let status = i64::from(response.status().as_u16());
+        telemetry::set(&Span::current(), "http.response.status_code", status);
         let mut response = response.error_for_status()?;
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await? {

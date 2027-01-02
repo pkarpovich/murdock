@@ -9,15 +9,15 @@ use murdock::config::{Config, Locations};
 use murdock::files::Storages;
 use murdock::http::{Api, router};
 use murdock::models::Models;
-use murdock::pipeline::Pipeline;
+use murdock::pipeline::{Pipeline, Stages};
 use murdock::queue::Queue;
 use murdock::scheduler::{Scheduler, Signal};
 use murdock::service::{Service, resources};
 use murdock::store::{Db, Store};
+use murdock::telemetry::Telemetry;
 use murdock::worker::{Limits, Workers};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tracing_subscriber::EnvFilter;
 
 const USAGE: &str = "usage: murdock [--check-config | install | uninstall]";
 
@@ -92,17 +92,15 @@ fn load() -> anyhow::Result<(Locations, Config, Models)> {
 }
 
 fn run() -> anyhow::Result<()> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_ansi(false)
-        .with_writer(std::io::stderr)
-        .init();
     let (locations, config, models) = load()?;
+    let telemetry = Telemetry::start(config.telemetry.as_ref())?;
     let runtime = tokio::runtime::Runtime::new().context("starting the runtime")?;
     let result = runtime.block_on(serve(&locations, config, models));
     // A call to a storage that hangs must not hold up the exit.
     runtime.shutdown_timeout(Duration::from_secs(1));
+    if let Some(telemetry) = telemetry {
+        telemetry.stop();
+    }
     result
 }
 
@@ -136,6 +134,7 @@ async fn serve(locations: &Locations, config: Config, models: Models) -> anyhow:
             models,
             storages: Storages::new(config.storage),
             work: locations.data.join("work"),
+            stages: Stages::default(),
         },
         signal,
     };

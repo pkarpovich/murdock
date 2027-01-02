@@ -12,5 +12,6 @@ pub mod scheduler;
 pub mod service;
 pub mod speech;
 pub mod store;
+pub mod telemetry;
 pub mod transcript;
 pub mod worker;

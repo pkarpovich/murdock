@@ -6,7 +6,7 @@ use std::time::Duration;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use murdock::files::Storages;
 use murdock::models::{Language, ModelName, Models};
-use murdock::pipeline::{Pipeline, Progress, Unit};
+use murdock::pipeline::{Pipeline, Progress, Stages, Unit};
 use murdock::request::{Order, Origin, Request, Rules, validate};
 use murdock::scheduler::{Scheduler, Signal};
 use murdock::store::{Db, Inserted, Job, Problem, Purpose, State, Store, Timestamp};
@@ -85,6 +85,7 @@ impl Home {
                 models: Arc::new(self.models()),
                 storages: Storages::new(self.storage()),
                 work: self.path("work"),
+                stages: Stages::default(),
             },
             signal: Signal::default(),
         }
