@@ -12,7 +12,17 @@ use crate::request::{JobId, Order, Priority};
 use crate::speech::{Span, Turn, Utterance, Word};
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+/// Version 1 had one field for the channels and the voices, and senko was its only speaker model.
+const FROM_VERSION_1: &str = "
+    UPDATE jobs SET request = json_remove(
+        json_set(
+            request,
+            '$.speaker_model',
+            CASE request ->> '$.speakers' WHEN 'voice' THEN 'senko' END
+        ),
+        '$.speakers'
+    )";
 const FIRST_RETRY: Duration = Duration::from_mins(1);
 const LONGEST_RETRY: Duration = Duration::from_mins(30);
 const WAITING_LIMIT: Duration = Duration::from_hours(24);
@@ -302,6 +312,12 @@ impl Db {
             0 => {
                 let transaction = connection.transaction()?;
                 transaction.execute_batch(SCHEMA)?;
+                transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                transaction.commit()?;
+            }
+            1 => {
+                let transaction = connection.transaction()?;
+                transaction.execute_batch(FROM_VERSION_1)?;
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 transaction.commit()?;
             }

@@ -37,11 +37,12 @@ loki = "http://loki.example.com:3100"
 [defaults]
 ru = "gigaam-v3"
 en = "parakeet-v3"
+speaker_model = "senko"
 ```
 
-- All keys are required, except `storage`, `telemetry` and `workers_dir`. An unknown key is an error.
+- All keys are required, except `storage`, `telemetry`, `workers_dir` and `defaults.speaker_model`. An unknown key is an error.
 - `[storage]` names the roots that a request can use in `{"storage": "media", "path": "…"}`.
-- `[defaults]` names the recognition model of each language. The names are in `workers/*/models/*.toml`.
+- `[defaults]` names the models that `default` in a request stands for: the recognition model of each language, and the model that separates the speakers. The names are in `workers/*/models/*.toml`.
 - `[telemetry]` sends the traces to an OTLP receiver over HTTP and the log to Loki. Both are base addresses, without the path of the call. Without this section murdock sends nothing.
 
 ## NATS
@@ -60,7 +61,7 @@ Each call over HTTP needs a JWT access token (RFC 9068) signed with `RS256`. The
 
 | Scope | Calls |
 |---|---|
-| `murdock:read` | `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/result` |
+| `murdock:read` | `GET /v1/models`, `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/result` |
 | `murdock:write` | `POST /v1/jobs`, `DELETE /v1/jobs/{id}` |
 
 Register one confidential client for each caller, with the `client_credentials` grant, the audience and the scopes that it needs. Ask for the scope and the audience in the token request, because some servers leave the audience out of the token without that.
@@ -96,14 +97,14 @@ Over HTTP:
 curl http://127.0.0.1:8791/v1/jobs \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"source": {"path": "/Users/me/talk.m4a"}, "languages": ["ru"], "speakers": "voice"}'
+  -d '{"source": {"path": "/Users/me/talk.m4a"}, "languages": ["ru"], "recognition_model": "default", "speaker_model": "default"}'
 ```
 
 Over the queue, where `id` is required:
 
 ```sh
 nats pub --jetstream murdock.jobs \
-  '{"id": "episode-42", "source": {"storage": "media", "path": "podcasts/42.mp3"}, "languages": ["ru", "en"]}'
+  '{"id": "episode-42", "source": {"storage": "media", "path": "podcasts/42.mp3"}, "languages": ["ru", "en"], "recognition_model": "default"}'
 ```
 
 When the job ends, the text is in `talk.txt` beside `talk.m4a`, and murdock sends an event to the events subject:
@@ -111,6 +112,8 @@ When the job ends, the text is in `talk.txt` beside `talk.m4a`, and murdock send
 ```json
 {"id": "episode-42", "state": "done", "error": null, "metadata": null}
 ```
+
+`GET /v1/models` shows the models that a request can name. Without `speaker_model` the speakers are not separated.
 
 `GET /v1/jobs/{id}` shows the state and the progress. All fields of a request are in `docs/architecture.md`, section "Request".
 

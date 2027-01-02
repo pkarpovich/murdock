@@ -171,7 +171,8 @@ mod tests {
         }
         let mut found = Vec::new();
         let mut expected_start = 0;
-        for span in spans(&parts, &defaults(&[("ru", "ru-model"), ("en", "en-model")])) {
+        let models = defaults(&[("ru", "ru-model"), ("en", "en-model")]).recognition;
+        for span in spans(&parts, &models) {
             assert_eq!(span.start, expected_start);
             assert_eq!(span.model.as_str(), format!("{}-model", span.language));
             expected_start = span.end;

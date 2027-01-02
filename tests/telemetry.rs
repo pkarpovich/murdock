@@ -24,7 +24,7 @@ use murdock::auth::{Authenticator, Keys};
 use murdock::config::{self, Nats};
 use murdock::files::Storages;
 use murdock::http::{Api, router};
-use murdock::models::{Language, ModelName, Models};
+use murdock::models::{Defaults, Language, ModelName, Models};
 use murdock::pipeline::{Pipeline, Stages};
 use murdock::queue::Queue;
 use murdock::request::JobId;
@@ -136,7 +136,10 @@ fn models(dir: &Path) -> Models {
     );
     std::fs::write(dir.join("workers/fake/models/ru.toml"), text).unwrap();
     let russian = Language::try_from("ru".to_string()).unwrap();
-    let defaults = BTreeMap::from([(russian, ModelName::new("ru-model"))]);
+    let defaults = Defaults {
+        speaker_model: None,
+        recognition: BTreeMap::from([(russian, ModelName::new("ru-model"))]),
+    };
     Models::load(&dir.join("workers"), &defaults).unwrap()
 }
 
@@ -150,7 +153,7 @@ fn attribute(span: &Span, key: &str) -> Option<String> {
 }
 
 fn request(id: &str, path: &Path) -> Value {
-    json!({"id": id, "source": {"path": path}, "languages": ["ru"]})
+    json!({"id": id, "source": {"path": path}, "languages": ["ru"], "recognition_model": "default"})
 }
 
 struct Daemon {

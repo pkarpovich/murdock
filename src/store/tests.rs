@@ -326,6 +326,36 @@ fn results_of_steps_survive_a_restart() {
 }
 
 #[test]
+fn the_jobs_of_version_1_get_the_new_fields() {
+    let mut f = Fixture::new();
+    for speakers in ["none", "voice", "channel"] {
+        f.add(speakers, "normal");
+        f.db.connection
+            .execute(
+                "UPDATE jobs SET request = json_remove(
+                     json_set(request, '$.speakers', ?1), '$.speaker_model') WHERE id = ?1",
+                [speakers],
+            )
+            .unwrap();
+    }
+    f.db.connection
+        .pragma_update(None, "user_version", 1)
+        .unwrap();
+    let f = f.restart().restart();
+    for (id, model) in [("none", None), ("voice", Some("senko")), ("channel", None)] {
+        let mut expected = order(id, "normal");
+        expected.speaker_model = model.map(ModelName::new);
+        assert_eq!(f.find(id).order, expected);
+    }
+    let old = "SELECT count(*) FROM jobs WHERE request LIKE '%speakers%'";
+    let left: i64 =
+        f.db.connection
+            .query_row(old, [], |row| row.get(0))
+            .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
 fn a_database_of_another_version_is_refused() {
     let f = Fixture::new();
     f.db.connection

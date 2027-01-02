@@ -12,7 +12,7 @@ use jsonwebtoken::jwk::Jwk;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use murdock::auth::{Authenticator, Keys};
 use murdock::http::{Api, router};
-use murdock::models::{Language, ModelName, Models};
+use murdock::models::{Defaults, Language, ModelName, Models};
 use murdock::request::JobId;
 use murdock::scheduler::Signal;
 use murdock::speech::{Utterance, Word};
@@ -23,6 +23,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 
 const ISSUER: &str = "https://auth.example.com";
+const VOICES: &str = "name = \"voices\"\ntask = \"diarize\"\ncommand = [\"none\"]\n";
 const MODEL: &str = "name = \"ru-model\"\ntask = \"recognize\"\nlanguages = [\"ru\"]\nsegment_seconds = 22\nmin_segment_seconds = 15\ncommand = [\"none\"]\n";
 
 static KEY: LazyLock<EncodingKey> = LazyLock::new(make_key);
@@ -196,8 +197,12 @@ impl Server {
 fn models(dir: &Path) -> Models {
     std::fs::create_dir_all(dir.join("fake/models")).unwrap();
     std::fs::write(dir.join("fake/models/ru.toml"), MODEL).unwrap();
+    std::fs::write(dir.join("fake/models/voices.toml"), VOICES).unwrap();
     let russian = Language::try_from("ru".to_string()).unwrap();
-    let defaults = BTreeMap::from([(russian, ModelName::new("ru-model"))]);
+    let defaults = Defaults {
+        speaker_model: Some(ModelName::new("voices")),
+        recognition: BTreeMap::from([(russian, ModelName::new("ru-model"))]),
+    };
     Models::load(dir, &defaults).unwrap()
 }
 
@@ -205,7 +210,8 @@ fn job(id: &str) -> Value {
     json!({
         "id": id,
         "source": {"path": "/talk.m4a"},
-        "languages": ["ru"],
+        "languages": ["ru"], "recognition_model": "default",
+        "speaker_model": "default",
         "metadata": {"title": "Talk"},
     })
 }
@@ -228,6 +234,7 @@ async fn a_job_is_made_shown_and_deleted() {
         "error": null,
         "progress": {"finished": 0, "known": 0},
         "models": {"ru": "ru-model"},
+        "speaker_model": "voices",
         "metadata": {"title": "Talk"},
     });
     assert_eq!(body, expected);
@@ -257,6 +264,19 @@ async fn a_job_is_made_shown_and_deleted() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
     assert_eq!(server.create(&job("a")).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_models_are_listed_with_their_defaults() {
+    let keys = KeyServer::start(&["one"]).await;
+    let server = Server::start(keys.address).await;
+    let (status, body) = server.call((Method::GET, "/v1/models"), &token()).await;
+    assert_eq!(status, StatusCode::OK);
+    let russian = json!({
+        "name": "ru-model", "task": "recognize", "languages": ["ru"], "default_for": ["ru"],
+    });
+    let voices = json!({"name": "voices", "task": "diarize", "default": true});
+    assert_eq!(body, json!({"models": [russian, voices]}));
 }
 
 #[tokio::test]
@@ -366,6 +386,7 @@ async fn each_call_needs_its_scope() {
     let keys = KeyServer::start(&["one"]).await;
     let server = Server::start(keys.address).await;
     let calls = [
+        (Method::GET, "/v1/models", "murdock:read"),
         (Method::POST, "/v1/jobs", "murdock:write"),
         (Method::GET, "/v1/jobs/a", "murdock:read"),
         (Method::GET, "/v1/jobs/a/result", "murdock:read"),

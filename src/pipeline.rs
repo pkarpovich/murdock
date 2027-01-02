@@ -14,7 +14,7 @@ use crate::audio::{RATE, cut};
 use crate::files::{ANSWER_LIMIT, FileError, Storages, ask};
 use crate::language::{Heard, spans};
 use crate::models::{Language, ModelName, Models, Recognizer};
-use crate::request::{Order, Speakers};
+use crate::request::Order;
 use crate::speech::{Span, Word};
 use crate::store::{
     Db, Job, JobRow, NewSegment, NewTrack, Problem, Purpose, Segment, Store, StoreError, Timestamp,
@@ -213,9 +213,8 @@ pub fn next_unit(db: &Db, job: &Job) -> Result<Unit, StoreError> {
         if track.spans.is_none() && job.order.single_model().is_none() {
             return Ok(Unit::Divide(track));
         }
-        match job.order.speakers {
-            Speakers::Voice if track.turns.is_none() => return Ok(Unit::Diarize(track)),
-            Speakers::Voice | Speakers::Channel | Speakers::None => {}
+        if job.order.speaker_model.is_some() && track.turns.is_none() {
+            return Ok(Unit::Diarize(track));
         }
     }
     match db.utterances(job.row)? {
@@ -349,27 +348,23 @@ impl Pipeline {
 
     async fn prepare(&self, job: &Job) -> Result<(), Failure> {
         let source = self.storages.locate(&job.order.source)?;
-        let files = prepare(&source, job.order.speakers, &self.dir(job)).await?;
+        let file = prepare(&source, &self.dir(job)).await?;
         let models = Arc::clone(&self.models);
         let order = job.order.clone();
-        let tracks = blocking(move || {
-            let mut tracks = Vec::new();
-            for (number, file) in (1..).zip(files) {
-                let levels = Levels::read(&file)?;
-                let segments = first_segments(&order, &levels, &models)?;
-                tracks.push(NewTrack {
-                    number,
-                    samples: levels.samples(),
-                    spans: None,
-                    segments,
-                });
-            }
-            Ok(tracks)
+        let track = blocking(move || {
+            let levels = Levels::read(&file)?;
+            let segments = first_segments(&order, &levels, &models)?;
+            Ok(NewTrack {
+                number: 1,
+                samples: levels.samples(),
+                spans: None,
+                segments,
+            })
         })
         .await?;
         let row = job.row;
         self.store
-            .call(move |db| db.add_tracks(row, &tracks))
+            .call(move |db| db.add_tracks(row, &[track]))
             .await?;
         Ok(())
     }
@@ -467,8 +462,11 @@ impl Pipeline {
     }
 
     async fn diarize(&self, job: &Job, track: &Track) -> Result<(), Failure> {
-        let Some(model) = self.models.diarizer() else {
-            let problem = "no model separates speakers by voice".to_string();
+        let Some(name) = &job.order.speaker_model else {
+            return Err(Failure::Final("the job has no speaker model".to_string()));
+        };
+        let Some(model) = self.models.diarizer(name) else {
+            let problem = format!("the speaker model `{name}` does not exist");
             return Err(Failure::Final(problem));
         };
         let audio = Audio {
@@ -483,7 +481,6 @@ impl Pipeline {
 
     async fn assemble(&self, job: &Job) -> Result<(), Failure> {
         let row = job.row;
-        let speakers = job.order.speakers;
         self.store
             .call(move |db| {
                 let mut tracks = Vec::new();
@@ -495,12 +492,9 @@ impl Pipeline {
                             Purpose::Recognize => words.extend(segment.words.unwrap_or_default()),
                         }
                     }
-                    tracks.push(match speakers {
-                        Speakers::None => transcript::by_pause(words, None),
-                        Speakers::Channel => transcript::by_pause(words, Some(track.number)),
-                        Speakers::Voice => {
-                            transcript::by_voice(words, track.turns.unwrap_or_default())
-                        }
+                    tracks.push(match track.turns {
+                        None => transcript::by_pause(words),
+                        Some(turns) => transcript::by_voice(words, turns),
                     });
                 }
                 db.set_utterances(row, &transcript::merge(tracks))

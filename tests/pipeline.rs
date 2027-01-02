@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 use murdock::files::Storages;
-use murdock::models::{Language, ModelName, Models};
+use murdock::models::{Defaults, Language, ModelName, Models};
 use murdock::pipeline::{Pipeline, Progress, Stages, Unit};
 use murdock::request::{Order, Origin, Request, Rules, validate};
 use murdock::scheduler::{Scheduler, Signal};
@@ -28,12 +28,10 @@ struct Home {
 impl Home {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["media", "workers/fake/models", "control"] {
+        for name in ["media", "workers/fake/models", "control", "control-other"] {
             std::fs::create_dir_all(dir.path().join(name)).unwrap();
         }
-        let control = dir.path().join("control");
         let worker = env!("CARGO_BIN_EXE_fake_worker");
-        let command = format!("command = [{worker:?}, \"listen\", {control:?}]\n");
         let descriptors = [
             (
                 "ru-model",
@@ -44,9 +42,16 @@ impl Home {
                 "task = \"recognize\"\nlanguages = [\"ru\", \"en\"]\nsegment_seconds = 12\nmin_segment_seconds = 6\ndetector = true\n",
             ),
             ("voices", "task = \"diarize\"\n"),
+            ("other-voices", "task = \"diarize\"\n"),
         ];
         for (name, text) in descriptors {
             let path = dir.path().join(format!("workers/fake/models/{name}.toml"));
+            // A directory of its own shows which of the two speaker models did the work.
+            let control = dir.path().join(match name {
+                "other-voices" => "control-other",
+                _ => "control",
+            });
+            let command = format!("command = [{worker:?}, \"listen\", {control:?}]\n");
             std::fs::write(path, format!("name = {name:?}\n{text}{command}")).unwrap();
         }
         let store = Store::new(Db::open(&dir.path().join("murdock.db")).unwrap());
@@ -69,11 +74,15 @@ impl Home {
     }
 
     fn models(&self) -> Models {
-        let mut defaults = BTreeMap::new();
+        let mut recognition = BTreeMap::new();
         for (code, model) in [("ru", "ru-model"), ("en", "both-model")] {
             let language = Language::try_from(code.to_string()).unwrap();
-            defaults.insert(language, ModelName::new(model));
+            recognition.insert(language, ModelName::new(model));
         }
+        let defaults = Defaults {
+            speaker_model: Some(ModelName::new("voices")),
+            recognition,
+        };
         Models::load(&self.path("workers"), &defaults).unwrap()
     }
 
@@ -176,6 +185,7 @@ fn request(name: &str) -> serde_json::Value {
         "id": name,
         "source": {"storage": "media", "path": format!("{name}.wav")},
         "languages": ["ru"],
+        "recognition_model": "default",
     })
 }
 
@@ -217,17 +227,21 @@ async fn finish(home: &Home, orders: &[&Order]) {
 }
 
 #[tokio::test]
-async fn each_kind_of_speakers_gives_its_text() {
+async fn speakers_are_separated_only_with_a_model() {
     let home = Home::new();
     home.record("none", &[&[(RUSSIAN, 2)]]);
     home.record("voice", &[&[(RUSSIAN, 1), (ENGLISH, 1)]]);
     home.record(
-        "channel",
-        &[&[(RUSSIAN, 1), (0, 2)], &[(0, 2), (RUSSIAN, 1)]],
+        "two-channels",
+        &[&[(RUSSIAN, 1), (0, 2)], &[(0, 1), (2 * ENGLISH, 1), (0, 1)]],
     );
     let mut orders = Vec::new();
-    for speakers in ["none", "voice", "channel"] {
-        let request = with(request(speakers), "speakers", json!(speakers));
+    for (name, model) in [
+        ("none", json!(null)),
+        ("voice", json!("default")),
+        ("two-channels", json!("other-voices")),
+    ] {
+        let request = with(request(name), "speaker_model", model);
         orders.push(home.submit(request).await);
     }
     finish(&home, &[&orders[0], &orders[1], &orders[2]]).await;
@@ -245,12 +259,14 @@ async fn each_kind_of_speakers_gives_its_text() {
         format!("[00:00:00 - 00:00:00] Speaker 1: {ru}\n[00:00:01 - 00:00:01] Speaker 2: {en}\n")
     );
     assert_eq!(
-        home.text("channel"),
-        format!("[00:00:00 - 00:00:00] Speaker 1: {ru}\n[00:00:02 - 00:00:02] Speaker 2: {ru}\n")
+        home.text("two-channels"),
+        format!("[00:00:00 - 00:00:00] Speaker 1: {ru}\n[00:00:01 - 00:00:01] Speaker 2: {en}\n")
     );
-    for line in home.log() {
-        assert!(line.ends_with("\"ru\"") || line == "track-1 null", "{line}");
-    }
+    let log = home.log();
+    let separated = log.iter().filter(|line| *line == "track-1 null").count();
+    assert_eq!((log.len(), separated), (4, 1), "{log:?}");
+    let other = std::fs::read_to_string(home.path("control-other/log")).unwrap();
+    assert_eq!(other.lines().count(), 1, "{other}");
 }
 
 #[tokio::test]
@@ -393,7 +409,9 @@ async fn stop_after(stop: usize) -> (Home, Order) {
     let home = Home::new();
     home.record("talk", &[&[(RUSSIAN, 24), (ENGLISH, 24)]]);
     let request = with(request("talk"), "languages", json!(["ru", "en"]));
-    let order = home.submit(with(request, "speakers", json!("voice"))).await;
+    let order = home
+        .submit(with(request, "speaker_model", json!("default")))
+        .await;
 
     let daemon = home.daemon();
     let mut changes = daemon.signal.subscribe();
@@ -600,15 +618,10 @@ async fn a_storage_that_goes_away_before_the_write_keeps_the_words() {
 #[tokio::test]
 async fn a_source_that_cannot_be_used_fails_the_job() {
     let home = Home::new();
-    home.record("mono", &[&[(RUSSIAN, 2)]]);
     std::fs::write(home.path("media/text.wav"), "text").unwrap();
     let cases = [
         (request("missing"), "No such file"),
         (request("text"), "ffprobe"),
-        (
-            with(request("mono"), "speakers", json!("channel")),
-            "2 channels",
-        ),
     ];
     for (request, expected) in cases {
         let order = home.submit(request).await;

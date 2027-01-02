@@ -36,18 +36,19 @@ pub fn by_voice(words: Vec<Word>, mut turns: Vec<Turn>) -> Vec<Utterance> {
 
 /// Groups the words of a track by its pauses.
 #[must_use]
-pub fn by_pause(words: Vec<Word>, speaker: Option<u32>) -> Vec<Utterance> {
+pub fn by_pause(words: Vec<Word>) -> Vec<Utterance> {
     let mut utterances: Vec<Utterance> = Vec::new();
     for word in words {
         match utterances.last_mut() {
             Some(utterance) if word.start - utterance.end <= LONGEST_PAUSE => add(utterance, word),
-            Some(_) | None => utterances.push(begin(word, speaker)),
+            Some(_) | None => utterances.push(begin(word, None)),
         }
     }
     utterances
 }
 
-/// Puts the utterances of all tracks in the order of speech.
+/// Puts the utterances of all tracks in the order of speech. Only a job of an older version has more
+/// than one track.
 #[must_use]
 pub fn merge(tracks: Vec<Vec<Utterance>>) -> Vec<Utterance> {
     let mut utterances = Vec::new();
@@ -361,18 +362,21 @@ mod tests {
     }
 
     #[test]
-    fn channels_are_divided_by_pauses_and_ordered_by_time() {
+    fn tracks_are_divided_by_pauses_and_ordered_by_time() {
         let left = words(&[("a", 0.0, 1.0), ("b", 2.5, 3.0), ("c", 4.6, 5.0)]);
         let right = words(&[("x", 2.0, 4.0), ("y", 4.1, 6.0)]);
-        let found = merge(vec![by_pause(left, Some(1)), by_pause(right, Some(2))]);
-        assert_eq!(summary(&found), "1: a b | 2: x y | 1: c");
-        assert_eq!(by_pause(Vec::new(), None), []);
+        let found = merge(vec![by_pause(left), by_pause(right)]);
+        assert_eq!(summary(&found), "0: a b | 0: x y | 0: c");
+        assert_eq!(by_pause(Vec::new()), []);
     }
 
     #[test]
     fn a_line_has_whole_seconds_and_a_speaker_when_there_is_one() {
         let said = words(&[("Привет,", 5.9, 6.2), ("мир.", 3661.0, 3725.99)]);
-        let mut utterances = by_pause(said, Some(2));
+        let mut utterances = by_pause(said);
+        for utterance in &mut utterances {
+            utterance.speaker = Some(2);
+        }
         assert_eq!(
             render(&utterances),
             "[00:00:05 - 00:00:06] Speaker 2: Привет,\n[01:01:01 - 01:02:05] Speaker 2: мир.\n"

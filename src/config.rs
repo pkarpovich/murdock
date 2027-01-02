@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use url::Url;
 
-use crate::models::{Language, ModelName};
+use crate::models::Defaults;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -30,7 +30,7 @@ pub struct Config {
     pub nats: Nats,
     #[serde(default)]
     pub storage: BTreeMap<String, PathBuf>,
-    pub defaults: BTreeMap<Language, ModelName>,
+    pub defaults: Defaults,
     pub workers_dir: Option<PathBuf>,
     pub telemetry: Option<Telemetry>,
 }
@@ -149,7 +149,7 @@ impl Config {
                 ));
             }
         }
-        if self.defaults.is_empty() {
+        if self.defaults.recognition.is_empty() {
             return Err(wrong(
                 "defaults",
                 "must name a model for at least one language",
@@ -200,12 +200,18 @@ otlp = "http://127.0.0.1:4318"
 loki = "http://127.0.0.1:3100"
 [defaults]
 ru = "gigaam-v3"
+speaker_model = "senko"
 "#;
 
     #[test]
     fn valid_configuration_loads() {
         let config = Config::parse(VALID).unwrap();
         assert_eq!(config.storage["nas"], Path::new("/mnt/nas"));
+        assert_eq!(config.defaults.recognition.len(), 1);
+        assert_eq!(
+            config.defaults.speaker_model.as_ref().unwrap().as_str(),
+            "senko"
+        );
         let locations = Locations::under(Path::new("/home/me"));
         assert_eq!(
             config.workers_dir(&locations),
@@ -240,6 +246,7 @@ ru = "gigaam-v3"
             ("loki = \"http://127.0.0.1:3100\"", "", "loki"),
             ("ru = \"gigaam-v3\"", "", "defaults"),
             ("ru = \"gigaam-v3\"", "russian = \"gigaam-v3\"", "russian"),
+            ("speaker_model", "speaker_modle", "speaker_modle"),
             ("listen =", "workers_dir = \"w\"\nlisten =", "workers_dir"),
         ];
         for (from, to, key) in cases {

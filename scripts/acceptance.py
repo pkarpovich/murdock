@@ -7,10 +7,11 @@
 uv run scripts/acceptance.py CASES.json --server nats://127.0.0.1:4222
 
 CASES.json is a list. murdock writes a .txt beside the source, so give it copies:
-[{"name": "podcast", "request": {"source": {"path": "/tmp/podcast.mp3"}, "languages": ["ru"]},
-  "expected": "/tmp/old/podcast.txt", "speakers": {"Me": "Speaker 1", "Others": "Speaker 2"}}]
+[{"name": "podcast", "request": {"source": {"path": "/tmp/podcast.mp3"}, "languages": ["ru"],
+  "recognition_model": "default", "speaker_model": "default"}, "expected": "/tmp/old/podcast.txt",
+  "speakers": {"Me": "Speaker 1", "Others": "Speaker 2"}}]
 
-"speakers" is for recordings with a speaker on each channel. The words of each speaker are then
+"speakers" connects the names of the speakers in the two texts. The words of each speaker are then
 compared apart, because two people who speak at once can be in another order.
 """
 
