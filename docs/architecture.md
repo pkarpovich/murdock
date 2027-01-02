@@ -256,7 +256,7 @@ One job is one trace. It starts at the call or the message that made the job, or
 | `pipeline.stage.<step>` | One step of the pipeline: `prepare`, `detect`, `divide`, `recognize`, `diarize`, `assemble` or `write` |
 | `worker.start` | The load of a model |
 
-- All segments of a step share one span, because an hour of audio has more than 150 of them. `app.segments`, `app.audio_seconds` and `app.work_seconds` have the totals. The span is longer than `app.work_seconds` when an urgent job came between the segments.
+- The segments that follow each other in one step share one span, because an hour of audio has more than 150 of them. A wait, a restart or another step between them starts a new span. `app.segments` and `app.audio_seconds` count the finished segments, and `app.work_seconds` has the time of all attempts. The span is longer than `app.work_seconds` when another job came between the segments.
 - A step that fails or must wait has the status `error` and the reason. `app.job_id` is on each step, and on the call or the message that made the job.
 - A line in Loki has the labels `service` and `level`. Its text is JSON with `msg`, the fields and `trace_id`.
 - A receiver that is away does not hold up the jobs. What it does not take is lost there. At the stop of the daemon each receiver gets 3 s for the rest.

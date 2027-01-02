@@ -111,8 +111,8 @@ pub struct Pipeline {
     pub stages: Stages,
 }
 
-/// The spans of the work on the jobs. All the segments of a job share one span, because a span for
-/// each of them would make a trace too large to read.
+/// The spans of the work on the jobs. The segments that follow each other in one step share a span,
+/// because a span for each of them would make a trace too large to read.
 #[derive(Debug, Default)]
 pub struct Stages(Mutex<BTreeMap<JobRow, Stage>>);
 
@@ -127,7 +127,7 @@ struct Stage {
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        if self.segments > 0 {
+        if self.work > Duration::ZERO {
             telemetry::set(&self.span, "app.segments", self.segments);
             telemetry::set(&self.span, "app.audio_seconds", self.audio.as_secs_f64());
             telemetry::set(&self.span, "app.work_seconds", self.work.as_secs_f64());
@@ -136,6 +136,12 @@ impl Drop for Stage {
 }
 
 impl Stages {
+    /// Whether every span has ended. One that stays open is not sent before the daemon stops.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.stages().is_empty()
+    }
+
     fn open(&self, job: &Job, name: &'static str) -> tracing::Span {
         let mut stages = self.stages();
         if let Some(stage) = stages.get(&job.row)
@@ -157,11 +163,24 @@ impl Stages {
         span
     }
 
-    fn count(&self, job: JobRow, (audio, work): (Duration, Duration)) {
+    fn add_segment(&self, job: JobRow, audio: Duration) {
         if let Some(stage) = self.stages().get_mut(&job) {
             stage.segments += 1;
             stage.audio += audio;
+        }
+    }
+
+    fn add_work(&self, job: JobRow, work: Duration) {
+        if let Some(stage) = self.stages().get_mut(&job) {
             stage.work += work;
+        }
+    }
+
+    /// Another lane can have opened the next stage of the job already, and that one stays.
+    fn finish(&self, job: JobRow, name: &'static str) {
+        let mut stages = self.stages();
+        if stages.get(&job).is_some_and(|stage| stage.name == name) {
+            stages.remove(&job);
         }
     }
 
@@ -211,7 +230,8 @@ impl Pipeline {
     /// # Errors
     /// When the database fails. Every other failure is a state of the job.
     pub async fn advance(&self, job: &Job, unit: Unit) -> Result<Progress, StoreError> {
-        let span = self.stages.open(job, stage(&unit));
+        let stage = stage(&unit);
+        let span = self.stages.open(job, stage);
         let has_more = match &unit {
             Unit::Listen { .. } => true,
             Unit::Prepare | Unit::Divide(_) | Unit::Diarize(_) | Unit::Assemble | Unit::Write => {
@@ -220,7 +240,7 @@ impl Pipeline {
         };
         let result = self.work(job, unit).instrument(span).await;
         if !has_more {
-            self.stages.close(job.row);
+            self.stages.finish(job.row, stage);
         }
         result
     }
@@ -230,7 +250,12 @@ impl Pipeline {
         let attempt = attempt(&unit);
         let result = match unit {
             Unit::Prepare => self.prepare(job).await,
-            Unit::Listen { track, segment } => self.listen(job, (track, segment)).await,
+            Unit::Listen { track, segment } => {
+                let started = Instant::now();
+                let result = self.listen(job, (track, segment)).await;
+                self.stages.add_work(job.row, started.elapsed());
+                result
+            }
             Unit::Divide(track) => self.divide(job, track).await,
             Unit::Diarize(track) => self.diarize(job, &track).await,
             Unit::Assemble => self.assemble(job).await,
@@ -363,7 +388,6 @@ impl Pipeline {
             end,
             words: _,
         } = segment;
-        let started = Instant::now();
         let model = recognizer(&self.models, &model)?;
         let job = job.row;
         let tracks = self.store.call(move |db| db.tracks(job)).await?;
@@ -400,8 +424,7 @@ impl Pipeline {
         self.store
             .call(move |db| db.finish_segment(row, &words))
             .await?;
-        let audio = length(end - start);
-        self.stages.count(job, (audio, started.elapsed()));
+        self.stages.add_segment(job, length(end - start));
         Ok(())
     }
 

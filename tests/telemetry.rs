@@ -5,8 +5,9 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_nats::jetstream::{self, stream};
 use async_nats::{HeaderMap, HeaderValue};
@@ -17,6 +18,8 @@ use axum::http::Uri;
 use axum::routing::post;
 use common::Server;
 use hound::{SampleFormat, WavSpec, WavWriter};
+use jsonwebtoken::jwk::Jwk;
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use murdock::auth::{Authenticator, Keys};
 use murdock::config::{self, Nats};
 use murdock::files::Storages;
@@ -24,8 +27,9 @@ use murdock::http::{Api, router};
 use murdock::models::{Language, ModelName, Models};
 use murdock::pipeline::{Pipeline, Stages};
 use murdock::queue::Queue;
+use murdock::request::JobId;
 use murdock::scheduler::{Scheduler, Signal};
-use murdock::store::{Db, Store};
+use murdock::store::{Db, Store, Timestamp};
 use murdock::telemetry::Telemetry;
 use murdock::worker::{Limits, Workers};
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
@@ -37,8 +41,10 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(40);
+const ISSUER: &str = "https://auth.example.com";
+const PUSH_LINE: &str = "a line about the push itself";
 const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
-const CALLER: &str = "b7ad6b7169203331";
+const PARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
 #[derive(Clone, Default)]
 struct Receivers {
@@ -143,6 +149,10 @@ fn attribute(span: &Span, key: &str) -> Option<String> {
     None
 }
 
+fn request(id: &str, path: &Path) -> Value {
+    json!({"id": id, "source": {"path": path}, "languages": ["ru"]})
+}
+
 struct Daemon {
     store: Store,
     signal: Signal,
@@ -150,7 +160,7 @@ struct Daemon {
 }
 
 /// Sends a job that succeeds and a job that fails, both in the trace of the caller, and runs the
-/// daemon until the events about them are there.
+/// daemon until the events about them are there. Then deletes a third job during its recognition.
 async fn do_jobs(dir: &Path, daemon: &Daemon) {
     let server = Server::start(dir, None).await;
     let url = format!("nats://127.0.0.1:{}", server.port);
@@ -162,14 +172,14 @@ async fn do_jobs(dir: &Path, daemon: &Daemon) {
     };
     let stream = context.create_stream(stream).await.unwrap();
     let mut headers = HeaderMap::new();
-    let parent = format!("00-{TRACE}-{CALLER}-01");
-    headers.insert("traceparent", parent.parse::<HeaderValue>().unwrap());
-    for (id, name) in [("good", "talk.wav"), ("bad", "nothing.wav")] {
-        let source = json!({"path": dir.join(name)});
-        let request = json!({"id": id, "source": source, "languages": ["ru"]}).to_string();
+    headers.insert("traceparent", PARENT.parse::<HeaderValue>().unwrap());
+    let send = async |id: &str, name: &str| {
+        let request = request(id, &dir.join(name)).to_string();
         let sent = context.publish_with_headers("murdock.jobs", headers.clone(), request.into());
         sent.await.unwrap().await.unwrap();
-    }
+    };
+    send("good", "talk.wav").await;
+    send("bad", "nothing.wav").await;
 
     let Daemon {
         store,
@@ -199,16 +209,32 @@ async fn do_jobs(dir: &Path, daemon: &Daemon) {
         },
         signal: signal.clone(),
     };
-    let events = async {
-        while stream.get_info().await.unwrap().state.messages < 4 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+    let work = async {
+        wait_until(async || stream.get_info().await.unwrap().state.messages == 4).await;
+        let log = dir.join("control/log");
+        let heard = std::fs::read_to_string(&log).unwrap();
+        std::fs::write(dir.join("control/hold"), "").unwrap();
+        send("gone", "talk.wav").await;
+        wait_until(async || std::fs::read_to_string(&log).unwrap() != heard).await;
+        let gone = JobId::parse("gone").unwrap();
+        let deleted = store.call(move |db| db.delete(&gone, Timestamp::now()));
+        deleted.await.unwrap().unwrap();
+        std::fs::remove_file(dir.join("control/hold")).unwrap();
+        // The audio of a job is removed after its end.
+        wait_until(async || {
+            std::fs::read_dir(dir.join("work"))
+                .unwrap()
+                .next()
+                .is_none()
+        })
+        .await;
     };
     tokio::select! {
         never = queue.run() => match never {},
         result = scheduler.run() => panic!("the scheduler ended: {result:?}"),
-        result = timeout(PATIENCE, events) => result.expect("the events come in time"),
+        result = timeout(PATIENCE, work) => result.expect("the work ends in time"),
     }
+    assert!(scheduler.pipeline.stages.is_empty());
     scheduler.pipeline.workers.stop().await;
     for sequence in [3, 4] {
         let event = stream.get_raw_message(sequence).await.unwrap();
@@ -217,28 +243,66 @@ async fn do_jobs(dir: &Path, daemon: &Daemon) {
     }
 }
 
-async fn call_without_token(dir: &Path, daemon: Daemon) {
-    let keys = Keys::new(
-        "https://auth.example.com/jwks.json".parse().unwrap(),
-        dir.join("jwks.json"),
-    );
+async fn wait_until(goal: impl AsyncFn() -> bool) {
+    while !goal().await {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Writes the keys where the daemon keeps them, and gives a token that they accept.
+fn token(keys: &Path) -> String {
+    let made = Command::new("openssl").args(["genrsa", "2048"]).output();
+    let key = EncodingKey::from_rsa_pem(&made.unwrap().stdout).unwrap();
+    let mut public = Jwk::from_encoding_key(&key, Algorithm::RS256).unwrap();
+    public.common.key_id = Some("one".to_string());
+    std::fs::write(keys, json!({"keys": [public]}).to_string()).unwrap();
+    let mut header = Header::new(Algorithm::RS256);
+    header.typ = Some("at+jwt".to_string());
+    header.kid = public.common.key_id;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let claims = json!({
+        "iss": ISSUER,
+        "aud": ["murdock"],
+        "sub": "subject",
+        "client_id": "caller",
+        "exp": now.as_secs() + 300,
+        "scope": "murdock:write",
+    });
+    jsonwebtoken::encode(&header, &claims, &key).unwrap()
+}
+
+async fn call(dir: &Path, daemon: Daemon) {
+    let file = dir.join("jwks.json");
+    let token = token(&file);
+    let keys = Keys::new("https://auth.example.com/jwks.json".parse().unwrap(), file);
     let Daemon {
         store,
         signal,
         models,
     } = daemon;
     let api = Api {
-        store,
+        store: store.clone(),
         signal,
         models,
         storage: BTreeMap::new(),
-        auth: Authenticator::new("https://auth.example.com", "murdock", keys.unwrap()),
+        auth: Authenticator::new(ISSUER, "murdock", keys.unwrap()),
     };
     let address = serve(router(Arc::new(api))).await;
     for path in ["v1/jobs/good", "scanner"] {
         let answer = reqwest::get(format!("http://{address}/{path}")).await;
         assert_eq!(answer.unwrap().status(), 401);
     }
+    let answer = reqwest::Client::new()
+        .post(format!("http://{address}/v1/jobs"))
+        .bearer_auth(token)
+        .header("traceparent", PARENT)
+        .body(request("posted", &dir.join("talk.wav")).to_string())
+        .send();
+    assert_eq!(answer.await.unwrap().status(), 202);
+    let posted = JobId::parse("posted").unwrap();
+    let job = store.call(move |db| db.job(&posted)).await.unwrap();
+    let trace = job.unwrap().order.trace.unwrap();
+    assert!(trace.starts_with(&format!("00-{TRACE}-")), "{trace}");
 }
 
 fn check_names(spans: &[Span]) {
@@ -253,11 +317,12 @@ fn check_names(spans: &[Span]) {
         }
     }
     let expected = [
-        ("nats.process", 2),
+        ("POST /v1/jobs", 1),
+        ("nats.process", 3),
         ("nats.publish", 2),
         ("pipeline.stage.assemble", 1),
-        ("pipeline.stage.prepare", 2),
-        ("pipeline.stage.recognize", 1),
+        ("pipeline.stage.prepare", 3),
+        ("pipeline.stage.recognize", 2),
         ("pipeline.stage.write", 1),
         ("worker.start", 1),
     ];
@@ -271,8 +336,12 @@ fn check_details(spans: &[Span]) {
         match span.name.as_str() {
             "pipeline.stage.recognize" => {
                 let segments = attribute(span, "app.segments").unwrap();
-                assert!(segments.contains("IntValue(3)"), "{segments}");
-                assert!(attribute(span, "app.job_id").unwrap().contains("good"));
+                let job = attribute(span, "app.job_id").unwrap();
+                let expected = if job.contains("good") { 3 } else { 1 };
+                assert!(
+                    segments.contains(&format!("IntValue({expected})")),
+                    "{segments}"
+                );
             }
             "GET /v1/jobs/{id}" => {
                 let status = attribute(span, "http.response.status_code").unwrap();
@@ -296,6 +365,7 @@ fn check_lines(lines: &[(Value, Value)]) {
     let mut found = BTreeSet::new();
     for (labels, fields) in lines {
         assert_eq!(labels["service"], "murdock");
+        assert_ne!(fields["msg"], PUSH_LINE);
         if fields["msg"] == "the job is done" || fields["msg"] == "the job failed" {
             assert_eq!(fields["trace_id"], TRACE);
             found.insert(format!("{} {}", labels["level"], fields["job"]));
@@ -324,7 +394,8 @@ async fn a_job_is_one_trace_from_the_message_to_the_event() {
         models: Arc::new(models(dir.path())),
     };
     Box::pin(do_jobs(dir.path(), &daemon)).await;
-    call_without_token(dir.path(), daemon).await;
+    call(dir.path(), daemon).await;
+    tracing::error!(target: "rustls_platform_verifier::verification", "{PUSH_LINE}");
     spawn_blocking(|| telemetry.stop()).await.unwrap();
 
     let spans = receivers.spans();

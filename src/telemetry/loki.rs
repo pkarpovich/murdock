@@ -219,8 +219,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_receiver_that_is_silent_holds_nothing_up() {
+    /// The time to log and to stop, with a receiver that takes the call and gives no answer.
+    fn time_with_silence(lines: usize) -> Duration {
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", silent.local_addr().unwrap());
         let loki = Loki::start(url).unwrap();
@@ -228,12 +228,22 @@ mod tests {
         tracing::subscriber::with_default(
             tracing_subscriber::registry().with(loki.layer()),
             || {
-                for number in 0..=WAITING_LINES + BATCH_LINES {
+                for number in 0..lines {
                     tracing::info!(number, "a line");
                 }
             },
         );
         loki.stop(Duration::from_millis(100));
-        assert!(started.elapsed() < SEND_LIMIT);
+        started.elapsed()
+    }
+
+    #[test]
+    fn a_full_queue_does_not_stop_the_work() {
+        assert!(time_with_silence(WAITING_LINES + 2 * BATCH_LINES) < SEND_LIMIT);
+    }
+
+    #[test]
+    fn the_stop_has_a_limit() {
+        assert!(time_with_silence(1) < SEND_LIMIT / 2);
     }
 }

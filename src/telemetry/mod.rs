@@ -22,6 +22,9 @@ use crate::config;
 use loki::Loki;
 
 const SERVICE: &str = "murdock";
+/// What goes to Loki. The HTTP and TLS libraries must stay out: they can write a line about each push,
+/// and that line would cause the next push.
+const LOGGED: [&str; 3] = [SERVICE, "async_nats", "opentelemetry"];
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 const TRACEPARENT: &str = "traceparent";
 
@@ -78,10 +81,11 @@ impl Telemetry {
                 metadata.is_span() && metadata.target().starts_with(SERVICE)
             }));
         let logs = Loki::start(under(loki, "loki/api/v1/push"))?;
-        // A line about the push itself would cause the next push.
         let lines = logs.layer().with_filter(level().and(filter_fn(|metadata| {
-            let target = metadata.target();
-            !metadata.is_span() && !target.starts_with("hyper") && !target.starts_with("reqwest")
+            !metadata.is_span()
+                && LOGGED
+                    .iter()
+                    .any(|name| metadata.target().starts_with(name))
         })));
         registry.with(spans).with(lines).try_init()?;
         Ok(Some(Self { traces, logs }))

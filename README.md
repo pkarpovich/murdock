@@ -78,7 +78,7 @@ murdock install
 
 After `brew upgrade`, run `murdock install` again. Do it soon: the daemon that runs is still the old version, but after a restart the new version would start with the old workers. An interrupted job continues after the start.
 
-macOS asks for access to a network volume when murdock reads it for the first time. Until somebody allows it, the jobs from that volume are in the state `waiting`. If the NATS server or the authorization server is on the local network, macOS asks for access to that too. Without it the log repeats `client error: nats: IO error`.
+macOS asks for access to a network volume when murdock reads it for the first time. Until somebody allows it, the jobs from that volume are in the state `waiting`. If the NATS server or the authorization server is on the local network, macOS asks for access to that too. Without it the log repeats `client error: nats: IO error`. The same is true for the receivers in `[telemetry]`: without the access the log has `Loki does not take the log` or `BatchSpanProcessor.ExportError`.
 
 `murdock` has three commands:
 
